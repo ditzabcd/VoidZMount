@@ -24,7 +24,7 @@ jobs:
       - name: Detect bump and extract tag
         id: detect
         run: |
-          MSG=$(git log -1 --format=%s)
+          MSG=$(git log -1 --format=%s | tr -d '\r')
           echo "Head commit: $MSG"
           if [[ "$MSG" =~ ^voidzmount:\ bump\ the\ version\ from\ v[0-9.]+\ to\ (v[0-9.]+)$ ]]; then
             TAG="${BASH_REMATCH[1]}"
@@ -56,32 +56,53 @@ jobs:
       - name: Repack as release ZIP
         id: zip
         run: |
+          ART_DIR="${{ runner.temp }}/module-artifact"
+          SRC=""
+          if [ -f "$ART_DIR/module.prop" ]; then
+            SRC="$ART_DIR"
+          else
+            for d in "$ART_DIR"/*/; do
+              if [ -f "${d}module.prop" ]; then
+                SRC="${d%/}"
+                break
+              fi
+            done
+          fi
+
+          if [ -z "$SRC" ]; then
+            echo "ERROR: no directory with module.prop found in artifact" >&2
+            ls -la "$ART_DIR" >&2 || true
+            exit 1
+          fi
+
           TAG="${{ steps.detect.outputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG=$(sed -n 's/^version=//p' "$SRC/module.prop" | awk '{print $1}' | tr -d '\r')
+            case "$TAG" in
+              v*) ;;
+              *) TAG="v${TAG}" ;;
+            esac
+          fi
+
           COUNT="${{ steps.count.outputs.count }}"
           ZIP_NAME="VoidZMount-${TAG}-release-${COUNT}.zip"
 
-          SRC=""
-          for d in "${{ runner.temp }}/module-artifact"/*/; do
-            if [ -f "${d}module.prop" ]; then
-              SRC="$d"
-              break
-            fi
-          done
-          if [ -z "$SRC" ]; then
-            echo "ERROR: no directory with module.prop found in artifact" >&2
-            ls -la "${{ runner.temp }}/module-artifact" >&2 || true
-            exit 1
+          if [ -f CHANGELOG.md ]; then
+            cp CHANGELOG.md "${{ runner.temp }}/RELEASE_NOTES.md"
+          else
+            git log -1 --pretty=%B > "${{ runner.temp }}/RELEASE_NOTES.md"
           fi
 
           cd "$SRC"
           zip -qr9 "${{ runner.temp }}/$ZIP_NAME" .
 
-          if ! unzip -l "${{ runner.temp }}/$ZIP_NAME" \vert{} grep -qE ' module\.prop$'; then
+          if ! unzip -l "${{ runner.temp }}/$ZIP_NAME" | grep -qE ' module\.prop$'; then
             echo "ERROR: generated ZIP does not contain module.prop at root" >&2
             unzip -l "${{ runner.temp }}/$ZIP_NAME" >&2
             exit 1
           fi
 
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "zip_path=${{ runner.temp }}/$ZIP_NAME" >> "$GITHUB_OUTPUT"
           echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
           ls -lh "${{ runner.temp }}/$ZIP_NAME"
@@ -89,9 +110,9 @@ jobs:
       - name: Create GitHub release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.detect.outputs.tag }}
-          name: VoidZMount ${{ steps.detect.outputs.tag }}
-          body_path: CHANGELOG.md
+          tag_name: ${{ steps.zip.outputs.tag }}
+          name: VoidZMount ${{ steps.zip.outputs.tag }}
+          body_path: ${{ runner.temp }}/RELEASE_NOTES.md
           files: ${{ steps.zip.outputs.zip_path }}
           draft: false
           prerelease: false
