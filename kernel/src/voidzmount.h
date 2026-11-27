@@ -1,6 +1,7 @@
 #ifndef _LINUX_VOIDZMOUNT_H
 #define _LINUX_VOIDZMOUNT_H
 
+#undef pr_fmt
 #define pr_fmt(fmt) "voidzmount: " fmt
 
 #include <linux/types.h>

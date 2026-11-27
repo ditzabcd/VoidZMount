@@ -1,3 +1,4 @@
+#include "voidzmount.h"
 #include <linux/init.h>
 #include <linux/fs.h>
 #include <linux/file.h>
@@ -5,7 +6,6 @@
 #include <linux/cred.h>
 #include <linux/xattr.h>
 #include <linux/module.h>
-#include "voidzmount.h"
 
 /*** Helpers ***/
 
