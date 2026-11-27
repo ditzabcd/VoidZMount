@@ -1,0 +1,9 @@
+# Kconfig for VoidZMount
+
+config VOIDZMOUNT
+	tristate "VoidZMount Kernel VFS Path Redirection"
+	default y
+	select KEYS
+	help
+	  VoidZMount enables lightweight kernel-level VFS path redirection
+	  and virtual file injection without OverlayFS or mount namespaces.
