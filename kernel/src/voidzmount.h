@@ -5,6 +5,9 @@
 #define pr_fmt(fmt) "voidzmount: " fmt
 
 #include <linux/types.h>
+#include <linux/slab.h>
+#include <linux/fs.h>
+#include <linux/namei.h>
 #include <linux/idr.h>
 #include <linux/list.h>
 #include <linux/hashtable.h>
