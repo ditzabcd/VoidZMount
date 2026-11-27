@@ -76,7 +76,7 @@ jobs:
               {kmi: "android17-6.18", enabled: (if $force_all then true else (env.KMI_ANDROID17_6_18 == "true") end)}
             ] | map(select(.enabled).kmi) as $selected
               | (if $selected == [] then map(.kmi) else $selected end) as$kmis
-              | {include: ( ($kmis \vert{} map({kmi: ., arch: "arm64"})) + ($kmis | map({kmi: ., arch: "x86_64"})) )}')"
+              | {include: ( ($kmis | map({kmi: ., arch: "arm64"})) + ($kmis | map({kmi: ., arch: "x86_64"})) )}')"
 
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
@@ -107,7 +107,7 @@ jobs:
       - name: Validate DDK environment
         run: |
           set -euo pipefail
-          if [[ -z "${KDIR:-}" \vert{}\vert{} ! -f "$KDIR/Makefile" ]]; then
+          if [[ -z "${KDIR:-}" || ! -f "$KDIR/Makefile" ]]; then
             echo "KDIR is not available in the DDK container: ${KDIR:-<empty>}" >&2
             exit 1
           fi
