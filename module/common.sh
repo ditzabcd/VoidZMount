@@ -8,9 +8,9 @@ DUMP_RULES_FLAG="$VZM_DATA/dump_rules"
 PROP_FILE="$MODDIR/module.prop"
 BASE_DESC="Lightweight kernel-level VFS path redirection metamodule."
 
-klog()     { printf '<6>voidzmount: %s\n' "$*" > /dev/kmsg 2>/dev/null; }
-klogwarn() { printf '<4>voidzmount: %s\n' "$*" > /dev/kmsg 2>/dev/null; }
-klogerr()  { printf '<3>voidzmount: %s\n' "$*" > /dev/kmsg 2>/dev/null; }
+klog() { :; }
+klogwarn() { :; }
+klogerr() { :; }
 
 set_prop_desc() {
     [ -f "$PROP_FILE" ] || return 0
@@ -136,22 +136,4 @@ ensure_lkm_loaded() {
     return 0
 }
 
-dump_all_rules_logcat() {
-    log -t voidzmount -p i "rules dump started ($*)"
-    "$VZM_BIN" rule list 2>&1 | {
-        buf=""
-        n=0
-        while IFS= read -r line; do
-            [ -n "$line" ] || continue
-            if [ -n "$buf" ] && [ $(( ${#buf} + ${#line} + 3 )) -gt 900 ]; then
-                log -t voidzmount -p i "$buf"
-                buf="$line"
-            else
-                buf="${buf:+$buf ; }$line"
-            fi
-            n=$((n + 1))
-        done
-        [ -n "$buf" ] && log -t voidzmount -p i "$buf"
-        log -t voidzmount -p i "rules dump end (total $n rules)"
-    }
-}
+dump_all_rules_logcat() { :; }

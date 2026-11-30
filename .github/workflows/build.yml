@@ -45,13 +45,13 @@ jobs:
         run: |
           mkdir -p bin module/bin
           cd userspace/src
-          zig cc -target aarch64-linux -Oz -Xclang -Oz -mcmodel=tiny -static -ffreestanding -flto -fno-ident -fno-unwind-tables \
+          zig cc -target aarch64-linux -Oz -Xclang -Oz -mcmodel=tiny -static -ffreestanding -flto -fno-ident -fno-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--gc-sections \
             -fno-asynchronous-unwind-tables -Wl,--gc-sections,-z,norelro -mllvm -enable-machine-outliner=always vzm.c -o ../../bin/vzm-arm64
 
-          zig cc -target arm-linux -Oz -Xclang -Oz -static -ffreestanding -flto -ffunction-sections -fdata-sections \
+          zig cc -target arm-linux -Oz -Xclang -Oz -static -ffreestanding -flto -ffunction-sections -fdata-sections -Wl,--gc-sections \
             -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -Wl,--gc-sections,-z,norelro vzm.c -o ../../bin/vzm-arm
 
-          zig cc -target x86_64-linux -Oz -Xclang -Oz -static -ffreestanding -flto -ffunction-sections -fdata-sections \
+          zig cc -target x86_64-linux -Oz -Xclang -Oz -static -ffreestanding -flto -ffunction-sections -fdata-sections -Wl,--gc-sections \
             -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -Wl,--gc-sections,-z,norelro vzm.c -o ../../bin/vzm-x86_64
 
           cd ../../bin

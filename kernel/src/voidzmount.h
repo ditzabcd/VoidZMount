@@ -43,10 +43,10 @@
 #define VZM_CLEAR_EXIT  (1 << 2)
 
 /* Zero-overhead debug logging in release builds */
-#define vzm_debug(fmt, ...) pr_debug(fmt, ##__VA_ARGS__)
-#define vzm_info(fmt, ...)  pr_info(fmt, ##__VA_ARGS__)
-#define vzm_warn(fmt, ...)  pr_warn(fmt, ##__VA_ARGS__)
-#define vzm_err(fmt, ...)   pr_err(fmt, ##__VA_ARGS__)
+#define vzm_debug(fmt, ...) no_printk(fmt, ##__VA_ARGS__)
+#define vzm_info(fmt, ...)  no_printk(fmt, ##__VA_ARGS__)
+#define vzm_warn(fmt, ...)  no_printk(fmt, ##__VA_ARGS__)
+#define vzm_err(fmt, ...)   no_printk(fmt, ##__VA_ARGS__)
 
 #define VZM_LEAF_HT_BITS 10
 static struct vzm_uid_array __rcu *vzm_uids;

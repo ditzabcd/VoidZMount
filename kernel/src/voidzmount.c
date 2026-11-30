@@ -971,27 +971,31 @@ static int vzm_setattr(IDMAP_ARG struct dentry *dentry, struct iattr *attr)
 {
     struct inode *v_inode = d_inode(dentry);
     struct vzm_inode_info *info = v_inode->i_private;
+    struct dentry *r_dentry;
     struct inode *r_inode;
     int err;
 
     if (unlikely(!info))
         return -EIO;
-    if (!info->r_path.dentry)
+    r_dentry = info->r_path.dentry;
+    if (unlikely(!r_dentry))
         return 0;
 
-    r_inode = d_backing_inode(info->r_path.dentry);
+    r_inode = d_backing_inode(r_dentry);
     inode_lock(r_inode);
-    err = notify_change(IDMAP_CALL info->r_path.dentry, attr, NULL);
+    err = notify_change(IDMAP_CALL r_dentry, attr, NULL);
     inode_unlock(r_inode);
 
     if (likely(!err)) {
-        if (attr->ia_valid & ATTR_SIZE)
+        unsigned int ia_valid = attr->ia_valid;
+
+        if (ia_valid & ATTR_SIZE)
             i_size_write(v_inode, i_size_read(r_inode));
-        if (attr->ia_valid & ATTR_MODE)
+        if (ia_valid & ATTR_MODE)
             v_inode->i_mode = vzm_visible_mode(r_inode->i_mode);
-        if (attr->ia_valid & ATTR_UID)
+        if (ia_valid & ATTR_UID)
             v_inode->i_uid = r_inode->i_uid;
-        if (attr->ia_valid & ATTR_GID)
+        if (ia_valid & ATTR_GID)
             v_inode->i_gid = r_inode->i_gid;
         vzm_sync_inode_times(v_inode, r_inode);
     }
@@ -1001,16 +1005,15 @@ static int vzm_setattr(IDMAP_ARG struct dentry *dentry, struct iattr *attr)
 static const char *vzm_get_link(struct dentry *dentry, struct inode *inode, struct delayed_call *done)
 {
     struct vzm_inode_info *info = inode->i_private;
+    struct dentry *r_dentry;
     struct inode *real_inode;
-    struct dentry *target_dentry;
 
-    if (unlikely(!info || !info->r_path.dentry))
+    if (unlikely(!info || !(r_dentry = info->r_path.dentry)))
         return ERR_PTR(-ECHILD);
 
-    real_inode = d_backing_inode(info->r_path.dentry);
-    target_dentry = dentry ? info->r_path.dentry : NULL;
-    if (real_inode && real_inode->i_op->get_link)
-        return real_inode->i_op->get_link(target_dentry, real_inode, done);
+    real_inode = d_backing_inode(r_dentry);
+    if (likely(real_inode && real_inode->i_op->get_link))
+        return real_inode->i_op->get_link(dentry ? r_dentry : NULL, real_inode, done);
 
     return ERR_PTR(-EINVAL);
 }
@@ -1022,67 +1025,84 @@ static int vzm_dir_iterate_dir(struct file *file, struct dir_context *ctx)
 
     if (unlikely(!info))
         return -ENODEV;
-    return vzm_iterate_view(file, ctx, real_file ? real_file->f_op : NULL, info->dir_node, false, info->opaque);
+    return vzm_iterate_view(file, ctx, likely(real_file) ? real_file->f_op : NULL, info->dir_node, false, info->opaque);
 }
 
 static struct dentry *vzm_dir_lookup(struct inode *dir, struct dentry *dentry, unsigned int flags)
 {
     struct vzm_inode_info *info = dir->i_private;
-    struct vzm_rule_info rule_info = {0};
+    struct vzm_dir_node *dir_node;
+    struct vzm_rule_info rule_info;
+    struct dentry *r_dentry, *res;
     struct inode *r_dir;
-    struct dentry *res;
+    const struct qstr *dname;
     uid_t fsuid;
     bool uid_blocked, found = false, has_leaf = false;
 
     if (unlikely(!info))
         goto negative_dentry;
 
-    uid_blocked = vzm_is_uid_blocked((fsuid = current_fsuid().val));
-    rcu_read_lock();
-    struct vzm_leaf *leaf = vzm_find_leaf_in_dir(READ_ONCE(info->dir_node), dentry->d_name.name, dentry->d_name.len);
-    has_leaf = leaf != NULL;
-    if (leaf && !uid_blocked)
-        found = vzm_resolve_rule_from_leaf(leaf, fsuid, &rule_info);
-    rcu_read_unlock();
-    if (found)
-        return vzm_materialize_rule(dir, dentry, &rule_info, flags);
+    fsuid = current_fsuid().val;
+    uid_blocked = vzm_is_uid_blocked(fsuid);
+    dir_node = READ_ONCE(info->dir_node);
+    dname = &dentry->d_name;
 
-    if (info->opaque && !uid_blocked)
+    if (dir_node) {
+        struct vzm_leaf *leaf;
+
+        rcu_read_lock();
+        leaf = vzm_find_leaf_in_dir(dir_node, dname->name, dname->len);
+        if (leaf) {
+            has_leaf = true;
+            if (likely(!uid_blocked)) {
+                memset(&rule_info, 0, sizeof(rule_info));
+                found = vzm_resolve_rule_from_leaf(leaf, fsuid, &rule_info);
+            }
+        }
+        rcu_read_unlock();
+        if (unlikely(found))
+            return vzm_materialize_rule(dir, dentry, &rule_info, flags);
+    }
+
+    if (unlikely(info->opaque && !uid_blocked))
         goto negative_dentry;
 
-    if (!info->r_path.dentry)
+    r_dentry = info->r_path.dentry;
+    if (unlikely(!r_dentry))
         goto negative_dentry;
-    r_dir = d_backing_inode(info->r_path.dentry);
+    r_dir = d_backing_inode(r_dentry);
 
-    if (r_dir->i_sb != dir->i_sb && !vzm_dir_lookup_tolerates_cross_sb(r_dir->i_sb)) {
-        struct dentry *backing;
+    if (unlikely(r_dir->i_sb != dir->i_sb && !vzm_dir_lookup_tolerates_cross_sb(r_dir->i_sb))) {
+        struct dentry *backing = vzm_lookup_one_len_unlocked(dname->name, r_dentry, dname->len);
 
-        if (IS_ERR((backing = vzm_lookup_one_len_unlocked(dentry->d_name.name, info->r_path.dentry, dentry->d_name.len))))
+        if (unlikely(IS_ERR(backing)))
             return backing;
         if (d_is_negative(backing)) {
             dput(backing);
             goto negative_dentry;
         }
-        if (vzm_inode_is_virtual(d_inode(backing))) {
+        if (unlikely(vzm_inode_is_virtual(d_inode(backing)))) {
             dput(backing);
             return ERR_PTR(-ELOOP);
         }
         rule_info = (struct vzm_rule_info){
-            .r_path = { .mnt = info->r_path.mnt },
+            .r_path = { .mnt = info->r_path.mnt, .dentry = backing },
             .v_ino = d_inode(backing)->i_ino,
             .key = (unsigned long)backing,
             .backing_child = true,
         };
-        rule_info.r_path.dentry = backing;
         path_get(&rule_info.r_path);
         dput(backing);
         return vzm_materialize_rule(dir, dentry, &rule_info, flags);
     }
 
-    if (r_dir->i_op->lookup) {
+    if (likely(r_dir->i_op->lookup)) {
+        struct dentry *target;
+
         res = r_dir->i_op->lookup(r_dir, dentry, flags);
-        if (!IS_ERR(res ? res : dentry) && has_leaf && !vzm_is_pseudo_fs(r_dir->i_sb))
-            vzm_hijack_dentry_ops(dir, res ? res : dentry, false);
+        target = res ? res : dentry;
+        if (has_leaf && !IS_ERR(target) && !vzm_is_pseudo_fs(r_dir->i_sb))
+            vzm_hijack_dentry_ops(dir, target, false);
         return res;
     }
     return ERR_PTR(-EOPNOTSUPP);
@@ -1170,7 +1190,7 @@ static int vzm_shutdown_sync_fs(struct super_block *sb, int wait)
     return 0;
 }
 
-static bool vzm_is_our_dops(struct vzm_dir_ops *iop, const struct dentry_operations *dop)
+static __always_inline bool vzm_is_our_dops(const struct vzm_dir_ops *iop, const struct dentry_operations *dop)
 {
     return dop == &vzm_dops || (iop && dop == &iop->fake_dops);
 }
@@ -1179,20 +1199,25 @@ static int vzm_d_revalidate_common(struct inode *parent_inode, const struct qstr
                                    struct dentry *dentry, unsigned int flags, bool weak)
 {
     struct vzm_dir_node *parent_dir = NULL;
+    const struct inode_operations *parent_iop;
     const struct dentry_operations *orig_dops = NULL;
-    struct inode *inode = READ_ONCE(dentry->d_inode);
     struct vzm_dir_ops *iop = NULL;
+    struct vzm_leaf *leaf = NULL;
     struct vzm_rule *rule;
-    bool has_rule = false, whiteout = false, match_rule = false, uid_blocked = false;
-    uid_t fsuid;
+    struct inode *inode;
+    bool is_virtual, has_rule = false, whiteout = false, match_rule = false, uid_blocked = false;
 
     if (unlikely(!parent_inode))
         return 1;
-    if ((flags & LOOKUP_RENAME_TARGET) && inode && vzm_inode_is_virtual(inode))
+
+    inode = READ_ONCE(dentry->d_inode);
+    is_virtual = inode && vzm_inode_is_virtual(inode);
+
+    if (unlikely((flags & LOOKUP_RENAME_TARGET) && is_virtual))
         return (flags & LOOKUP_RCU) ? -ECHILD : -EPERM;
 
     rcu_read_lock();
-    const struct inode_operations *parent_iop = rcu_dereference(parent_inode->i_op);
+    parent_iop = rcu_dereference(parent_inode->i_op);
     if (parent_iop == &vzm_dir_iops) {
         struct vzm_inode_info *pinfo = rcu_dereference(parent_inode->i_private);
         parent_dir = pinfo ? pinfo->dir_node : NULL;
@@ -1200,20 +1225,33 @@ static int vzm_d_revalidate_common(struct inode *parent_inode, const struct qstr
         parent_dir = rcu_dereference(iop->dir_node);
     }
 
-    struct vzm_inode_info *bound = inode && vzm_inode_is_virtual(inode) ? rcu_dereference(inode->i_private) : NULL;
-    struct vzm_leaf *leaf = !bound ? NULL : inode->i_op == &vzm_file_iops ? bound->leaf :
-                            bound->dir_node ? smp_load_acquire(&bound->dir_node->owner) : NULL;
-    if (!leaf || leaf->parent_dir != parent_dir || !vzm_child_matches(leaf, name->name, name->len) || !rcu_access_pointer(leaf->rules))
-        leaf = vzm_find_leaf_in_dir(parent_dir, name->name, name->len);
-    if (leaf && !(uid_blocked = vzm_is_uid_blocked((fsuid = current_fsuid().val))) && (rule = vzm_select_rule(leaf, fsuid))) {
-        has_rule = true;
-        if (rule->flags & VZM_FLAG_WHITEOUT)
-            whiteout = true;
-        else if (inode && vzm_inode_is_virtual(inode)) {
-            if (rule->flags & VZM_FLAG_IS_DIR)
-                match_rule = vzm_inode_matches_binding(inode, &rule->r_path, leaf->this_dir, rule->flags & VZM_FLAG_OPAQUE);
-            else
-                match_rule = vzm_binding_matches_rule(inode, rule);
+    if (is_virtual) {
+        struct vzm_inode_info *bound = rcu_dereference(inode->i_private);
+        if (likely(bound)) {
+            leaf = (inode->i_op == &vzm_file_iops)
+                ? bound->leaf
+                : (bound->dir_node ? smp_load_acquire(&bound->dir_node->owner) : NULL);
+        }
+    }
+
+    if (!leaf || leaf->parent_dir != parent_dir ||
+        !vzm_child_matches(leaf, name->name, name->len) ||
+        !rcu_access_pointer(leaf->rules)) {
+        leaf = parent_dir ? vzm_find_leaf_in_dir(parent_dir, name->name, name->len) : NULL;
+    }
+
+    if (leaf) {
+        uid_t fsuid = current_fsuid().val;
+        uid_blocked = vzm_is_uid_blocked(fsuid);
+        if (likely(!uid_blocked) && (rule = vzm_select_rule(leaf, fsuid))) {
+            has_rule = true;
+            if (unlikely(rule->flags & VZM_FLAG_WHITEOUT)) {
+                whiteout = true;
+            } else if (is_virtual) {
+                match_rule = (rule->flags & VZM_FLAG_IS_DIR)
+                    ? vzm_inode_matches_binding(inode, &rule->r_path, leaf->this_dir, rule->flags & VZM_FLAG_OPAQUE)
+                    : vzm_binding_matches_rule(inode, rule);
+            }
         }
     }
 
@@ -1221,11 +1259,12 @@ static int vzm_d_revalidate_common(struct inode *parent_inode, const struct qstr
         orig_dops = vzm_get_orig_dops(iop);
     rcu_read_unlock();
 
-    if (whiteout && !inode)
+    if (unlikely(whiteout && !inode))
         return weak ? 0 : 1;
-    if (match_rule)
+    if (likely(match_rule))
         return 1;
-    if (!has_rule && inode && vzm_inode_is_virtual(inode)) {
+
+    if (!has_rule && is_virtual) {
         struct vzm_inode_info *info = READ_ONCE(inode->i_private);
         if (info && info->backing_child) {
             struct vzm_inode_info *pinfo;
@@ -1236,20 +1275,23 @@ static int vzm_d_revalidate_common(struct inode *parent_inode, const struct qstr
                 return -ECHILD;
             pinfo = READ_ONCE(parent_inode->i_private);
             backing_parent = pinfo ? pinfo->r_path.dentry : NULL;
-            if (!backing_parent)
+            if (unlikely(!backing_parent))
                 return vzm_drop_dentry(dentry, flags, weak);
 
             backing = vzm_lookup_one_len_unlocked(name->name, backing_parent, name->len);
-            if (IS_ERR(backing))
+            if (unlikely(IS_ERR(backing)))
                 return PTR_ERR(backing);
-            valid = (backing == info->r_path.dentry && d_is_positive(backing) && vzm_inode_matches_attrs(inode, d_inode(backing)));
+            valid = (backing == info->r_path.dentry &&
+                     d_is_positive(backing) &&
+                     vzm_inode_matches_attrs(inode, d_inode(backing)));
             dput(backing);
             return valid ? 1 : vzm_drop_dentry(dentry, flags, weak);
         }
     }
 
-    if (has_rule || (!uid_blocked && vzm_is_our_dops(iop, READ_ONCE(dentry->d_op))) || (inode && vzm_inode_is_virtual(inode)))
+    if (has_rule || is_virtual || (!uid_blocked && vzm_is_our_dops(iop, READ_ONCE(dentry->d_op))))
         return vzm_drop_dentry(dentry, flags, weak);
+
     return vzm_call_orig_revalidate(orig_dops, parent_inode, name, dentry, flags);
 }
 
