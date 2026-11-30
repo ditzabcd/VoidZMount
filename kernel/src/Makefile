@@ -8,4 +8,4 @@ ccflags-y += -O2 \
              -fno-asynchronous-unwind-tables \
              -fno-ident \
              -Wno-unused-variable \
-             -Wno-unused-but-set-variable
+             $(call cc-option,-Wno-unused-but-set-variable)
