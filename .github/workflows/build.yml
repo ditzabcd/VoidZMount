@@ -12,17 +12,159 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+  TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+
 jobs:
+  notify-init:
+    runs-on: ubuntu-latest
+    outputs:
+      msg_id: ${{ steps.init.outputs.msg_id }}
+      start_ts: ${{ steps.init.outputs.start_ts }}
+      changes: ${{ steps.init.outputs.changes }}
+      commit_msg: ${{ steps.init.outputs.commit_msg }}
+    steps:
+      - name: Checkout diff
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Send initial Telegram card
+        id: init
+        run: |
+          START_TS=$(date +%s)
+          echo "start_ts=${START_TS}" >> "$GITHUB_OUTPUT"
+
+          git diff-tree --no-commit-id --name-status -r HEAD | awk '
+            $1 ~ /^A/ { print "  [ADD] " $2 }
+            $1 ~ /^M/ { print "  [MOD] " $2 }
+            $1 ~ /^D/ { print "  [DEL] " $2 }
+            $1 ~ /^R/ { print "  [REN] " $2 " -> " $3 }
+          ' > /tmp/raw_changes.txt
+
+          TOTAL_FILES=$(wc -l < /tmp/raw_changes.txt | tr -d ' ')
+          head -n 15 /tmp/raw_changes.txt > /tmp/changes.txt
+          if [ "$TOTAL_FILES" -gt 15 ]; then
+            echo "  ... (+$((TOTAL_FILES - 15)) more files)" >> /tmp/changes.txt
+          fi
+          [ ! -s /tmp/changes.txt ] && echo "  [MOD] workflow / manual trigger" > /tmp/changes.txt
+
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+
+          python3 - << 'PY'
+          import os, json, html, urllib.request, urllib.parse
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+          changes = open("/tmp/changes.txt").read().strip()
+          commit_msg = os.environ.get("COMMIT_MSG", "")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"changes<<EOF\n{changes}\nEOF\n")
+              out.write(f"commit_msg<<EOF\n{commit_msg}\nEOF\n")
+
+          if not token or not chat_id:
+              raise SystemExit(0)
+
+          run_num = os.environ.get("GITHUB_RUN_NUMBER", "0")
+          sha = os.environ.get("GITHUB_SHA", "")[:7]
+          branch = os.environ.get("GITHUB_REF_NAME", "master")
+
+          text = (
+              f"<b>VoidZMount</b> | <code>build-{run_num}</code> (<code>{branch}@{sha}</code>)\n\n"
+              f"<b>Commit:</b> <code>{html.escape(commit_msg)}</code>\n"
+              f"<b>Changes:</b>\n<pre>{html.escape(changes)}</pre>\n\n"
+              f"Stage   : <code>[1/3] Compiling LKM + Userspace</code>\n"
+              f"Active  : <code>building 16 KMI modules &amp; zig toolchain...</code>\n"
+              f"Elapsed : <code>00m 00s</code>"
+          )
+
+          url = f"https://api.telegram.org/bot{token}/sendMessage"
+          data = urllib.parse.urlencode({
+              "chat_id": chat_id,
+              "text": text,
+              "parse_mode": "HTML",
+              "disable_web_page_preview": "true"
+          }).encode()
+          try:
+              with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=10) as r:
+                  res = json.loads(r.read().decode())
+                  msg_id = res.get("result", {}).get("message_id", "")
+                  if msg_id:
+                      with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                          out.write(f"msg_id={msg_id}\n")
+          except Exception:
+              pass
+          PY
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+
   build-lkm:
     uses: ./.github/workflows/build-lkm.yml
     with:
       build_all: true
 
   prepare-module:
+    needs: [notify-init]
     runs-on: ubuntu-latest
     outputs:
       artifact-name: ${{ steps.pack.outputs.artifact-name }}
+    env:
+      TG_MSG_ID: ${{ needs.notify-init.outputs.msg_id }}
+      TG_START_TS: ${{ needs.notify-init.outputs.start_ts }}
+      TG_CHANGES: ${{ needs.notify-init.outputs.changes }}
+      TG_COMMIT: ${{ needs.notify-init.outputs.commit_msg }}
     steps:
+      - name: Setup Telegram helper
+        run: |
+          cat << 'PY' > /usr/local/bin/tg-vzm
+          #!/usr/bin/env python3
+          import os, sys, time, html, urllib.request, urllib.parse
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+          msg_id = os.environ.get("TG_MSG_ID", "").strip()
+          if not token or not chat_id or not msg_id:
+              sys.exit(0)
+
+          try:
+              sec = max(0, int(time.time()) - int(os.environ.get("TG_START_TS", "0")))
+              elapsed = f"{sec // 60:02d}m {sec % 60:02d}s"
+          except Exception:
+              elapsed = "00m 00s"
+
+          run_num = os.environ.get("GITHUB_RUN_NUMBER", "0")
+          sha = os.environ.get("GITHUB_SHA", "")[:7]
+          branch = os.environ.get("GITHUB_REF_NAME", "master")
+          commit_msg = html.escape(os.environ.get("TG_COMMIT", "").splitlines()[0] if os.environ.get("TG_COMMIT") else "")
+          changes = html.escape(os.environ.get("TG_CHANGES", ""))
+          stage = html.escape(sys.argv[1])
+          active = html.escape(sys.argv[2])
+
+          text = (
+              f"<b>VoidZMount</b> | <code>build-{run_num}</code> (<code>{branch}@{sha}</code>)\n\n"
+              f"<b>Commit:</b> <code>{commit_msg}</code>\n"
+              f"<b>Changes:</b>\n<pre>{changes}</pre>\n\n"
+              f"Stage   : <code>{stage}</code>\n"
+              f"Active  : <code>{active}</code>\n"
+              f"Elapsed : <code>{elapsed}</code>"
+          )
+          url = f"https://api.telegram.org/bot{token}/editMessageText"
+          data = urllib.parse.urlencode({
+              "chat_id": chat_id,
+              "message_id": msg_id,
+              "text": text,
+              "parse_mode": "HTML",
+              "disable_web_page_preview": "true"
+          }).encode()
+          try:
+              urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=10).read()
+          except Exception:
+              pass
+          PY
+          chmod +x /usr/local/bin/tg-vzm
+
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
@@ -36,6 +178,7 @@ jobs:
 
       - name: Grab sstrip from ELFkickers
         run: |
+          tg-vzm "[1/3] Userspace Toolchain" "compiling sstrip from ELFkickers-3.2..."
           curl -fsSL https://distfiles.gentoo.org/distfiles/1e/ELFkickers-3.2.tar.gz | tar -xz
           make -C ELFkickers-3.2 sstrip
           cp ELFkickers-3.2/sstrip/sstrip .
@@ -45,12 +188,16 @@ jobs:
         run: |
           mkdir -p bin module/bin
           cd userspace/src
+
+          tg-vzm "[2/3] Compiling vzm (zig cc)" "vzm.c -> vzm-arm64 (aarch64-linux)"
           zig cc -target aarch64-linux -Oz -Xclang -Oz -mcmodel=tiny -static -ffreestanding -flto -fno-ident -fno-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--gc-sections \
             -fno-asynchronous-unwind-tables -Wl,--gc-sections,-z,norelro -mllvm -enable-machine-outliner=always vzm.c -o ../../bin/vzm-arm64
 
+          tg-vzm "[2/3] Compiling vzm (zig cc)" "vzm.c -> vzm-arm (arm-linux)"
           zig cc -target arm-linux -Oz -Xclang -Oz -static -ffreestanding -flto -ffunction-sections -fdata-sections -Wl,--gc-sections \
             -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -Wl,--gc-sections,-z,norelro vzm.c -o ../../bin/vzm-arm
 
+          tg-vzm "[2/3] Compiling vzm (zig cc)" "vzm.c -> vzm-x86_64 (x86_64-linux)"
           zig cc -target x86_64-linux -Oz -Xclang -Oz -static -ffreestanding -flto -ffunction-sections -fdata-sections -Wl,--gc-sections \
             -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -Wl,--gc-sections,-z,norelro vzm.c -o ../../bin/vzm-x86_64
 
@@ -62,6 +209,7 @@ jobs:
 
       - name: Compile lkmloader via zigcc
         run: |
+          tg-vzm "[2/3] Compiling lkmloader" "building lkmloader (aarch64, arm, x86_64)..."
           git clone --depth 1 https://github.com/maxsteeel/lkmloader.git lkmloader_src
           cd lkmloader_src
 
@@ -89,6 +237,7 @@ jobs:
             sed -i "s/^version=\(.*\)/version=\1 (${COMMIT_COUNT})/" module/module.prop
             echo "ARTIFACT_NAME=${NAME}-${BASE_VERSION}-release-${SHORT_HASH}-${COMMIT_COUNT}" >> "$GITHUB_ENV"
           fi
+          tg-vzm "[2/3] Userspace Ready" "waiting for 16 LKM kernel matrix jobs..."
 
       - name: Pack prepared module
         id: pack
@@ -103,10 +252,55 @@ jobs:
           path: ${{ runner.temp }}/module-base.tar
 
   build-module:
-    needs: [build-lkm, prepare-module]
+    needs: [notify-init, build-lkm, prepare-module]
+    if: always()
     runs-on: ubuntu-latest
-
+    env:
+      TG_MSG_ID: ${{ needs.notify-init.outputs.msg_id }}
+      TG_START_TS: ${{ needs.notify-init.outputs.start_ts }}
+      TG_CHANGES: ${{ needs.notify-init.outputs.changes }}
+      TG_COMMIT: ${{ needs.notify-init.outputs.commit_msg }}
+      LKM_RES: ${{ needs.build-lkm.result }}
+      PREP_RES: ${{ needs.prepare-module.result }}
+      ART_NAME: ${{ needs.prepare-module.outputs.artifact-name }}
     steps:
+      - name: Check upstream jobs
+        if: needs.build-lkm.result != 'success' || needs.prepare-module.result != 'success'
+        run: |
+          python3 - << 'PY'
+          import os, time, html, urllib.request, urllib.parse
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+          msg_id = os.environ.get("TG_MSG_ID", "").strip()
+          if token and chat_id and msg_id:
+              sec = max(0, int(time.time()) - int(os.environ.get("TG_START_TS", "0")))
+              elapsed = f"{sec // 60:02d}m {sec % 60:02d}s"
+              run_num = os.environ.get("GITHUB_RUN_NUMBER", "0")
+              sha = os.environ.get("GITHUB_SHA", "")[:7]
+              branch = os.environ.get("GITHUB_REF_NAME", "master")
+              commit_msg = html.escape(os.environ.get("TG_COMMIT", "").splitlines()[0] if os.environ.get("TG_COMMIT") else "")
+              changes = html.escape(os.environ.get("TG_CHANGES", ""))
+              lkm = os.environ.get("LKM_RES", "unknown")
+              prep = os.environ.get("PREP_RES", "unknown")
+              text = (
+                  f"<b>VoidZMount</b> | <code>build-{run_num}</code> (<code>{branch}@{sha}</code>)\n"
+                  f"Status  : <b>FAILED</b> (<code>{elapsed}</code>)\n"
+                  f"Jobs    : <code>LKM={lkm} | Userspace={prep}</code>\n\n"
+                  f"<b>Commit:</b> <code>{commit_msg}</code>\n"
+                  f"<b>Changes:</b>\n<pre>{changes}</pre>"
+              )
+              url = f"https://api.telegram.org/bot{token}/editMessageText"
+              data = urllib.parse.urlencode({
+                  "chat_id": chat_id, "message_id": msg_id,
+                  "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"
+              }).encode()
+              try:
+                  urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=10).read()
+              except Exception:
+                  pass
+          PY
+          exit 1
+
       - name: Download prepared module
         uses: actions/download-artifact@v7
         with:
@@ -131,3 +325,40 @@ jobs:
         with:
           name: ${{ needs.prepare-module.outputs.artifact-name }}
           path: ${{ runner.temp }}/voidzmount-module-${{ github.run_id }}-${{ github.run_attempt }}/
+
+      - name: Finalize Telegram status
+        if: always()
+        run: |
+          JOB_STATUS="${{ job.status }}"
+          python3 - << 'PY'
+          import os, time, html, urllib.request, urllib.parse
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+          msg_id = os.environ.get("TG_MSG_ID", "").strip()
+          if token and chat_id and msg_id:
+              sec = max(0, int(time.time()) - int(os.environ.get("TG_START_TS", "0")))
+              elapsed = f"{sec // 60:02d}m {sec % 60:02d}s"
+              run_num = os.environ.get("GITHUB_RUN_NUMBER", "0")
+              sha = os.environ.get("GITHUB_SHA", "")[:7]
+              branch = os.environ.get("GITHUB_REF_NAME", "master")
+              status = "SUCCESS" if os.environ.get("JOB_STATUS") == "success" else "FAILED"
+              commit_msg = html.escape(os.environ.get("TG_COMMIT", "").splitlines()[0] if os.environ.get("TG_COMMIT") else "")
+              changes = html.escape(os.environ.get("TG_CHANGES", ""))
+              art = html.escape(os.environ.get("ART_NAME", ""))
+              text = (
+                  f"<b>VoidZMount</b> | <code>build-{run_num}</code> (<code>{branch}@{sha}</code>)\n"
+                  f"Status  : <b>{status}</b> (<code>{elapsed}</code>)\n"
+                  f"Bundle  : <code>{art}</code>\n\n"
+                  f"<b>Commit:</b> <code>{commit_msg}</code>\n"
+                  f"<b>Changes:</b>\n<pre>{changes}</pre>"
+              )
+              url = f"https://api.telegram.org/bot{token}/editMessageText"
+              data = urllib.parse.urlencode({
+                  "chat_id": chat_id, "message_id": msg_id,
+                  "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"
+              }).encode()
+              try:
+                  urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=10).read()
+              except Exception:
+                  pass
+          PY
