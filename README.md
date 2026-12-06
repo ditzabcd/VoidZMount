@@ -1,6 +1,6 @@
 # VoidZMount
 
-**Ultra-lightweight kernel-level VFS path redirection metamodule for KernelSU and APatch.**
+**lightweight kernel-level VFS path redirection metamodule for KernelSU and APatch.**
 
 VoidZMount redirects filesystem paths and injects virtual files directly inside the Linux kernel Virtual File System (VFS) layer—eliminating OverlayFS mounts, bind-mount clutter, and mount namespace overhead.
 
