@@ -57,10 +57,14 @@ jobs:
         id: matrix
         env:
           BUILD_ALL: ${{ inputs.build_all }}
-          KMI_ANDROID12_5_10: ${{ inputs.kmi_android12_5_10 }} KMI_ANDROID13_5_10:${{ inputs.kmi_android13_5_10 }}
-          KMI_ANDROID13_5_15: ${{ inputs.kmi_android13_5_15 }} KMI_ANDROID14_5_15:${{ inputs.kmi_android14_5_15 }}
-          KMI_ANDROID14_6_1: ${{ inputs.kmi_android14_6_1 }} KMI_ANDROID15_6_6:${{ inputs.kmi_android15_6_6 }}
-          KMI_ANDROID16_6_12: ${{ inputs.kmi_android16_6_12 }} KMI_ANDROID17_6_18:${{ inputs.kmi_android17_6_18 }}
+          KMI_ANDROID12_5_10: ${{ inputs.kmi_android12_5_10 }}
+          KMI_ANDROID13_5_10: ${{ inputs.kmi_android13_5_10 }}
+          KMI_ANDROID13_5_15: ${{ inputs.kmi_android13_5_15 }}
+          KMI_ANDROID14_5_15: ${{ inputs.kmi_android14_5_15 }}
+          KMI_ANDROID14_6_1: ${{ inputs.kmi_android14_6_1 }}
+          KMI_ANDROID15_6_6: ${{ inputs.kmi_android15_6_6 }}
+          KMI_ANDROID16_6_12: ${{ inputs.kmi_android16_6_12 }}
+          KMI_ANDROID17_6_18: ${{ inputs.kmi_android17_6_18 }}
         run: |
           set -euo pipefail
           matrix="$(jq -cn '
@@ -75,13 +79,13 @@ jobs:
               {kmi: "android16-6.12", enabled: (if $force_all then true else (env.KMI_ANDROID16_6_12 == "true") end)},
               {kmi: "android17-6.18", enabled: (if $force_all then true else (env.KMI_ANDROID17_6_18 == "true") end)}
             ] | map(select(.enabled).kmi) as $selected
-              | (if $selected == [] then map(.kmi) else $selected end) as$kmis
+              | (if $selected == [] then map(.kmi) else $selected end) as $kmis
               | {include: ( ($kmis | map({kmi: ., arch: "arm64"})) + ($kmis | map({kmi: ., arch: "x86_64"})) )}')"
 
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build ${{ matrix.kmi }}${{ matrix.arch }}
+    name: Build ${{ matrix.kmi }}-${{ matrix.arch }}
     needs: select-kmis
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -100,7 +104,7 @@ jobs:
 
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 

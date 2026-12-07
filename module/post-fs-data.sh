@@ -5,7 +5,6 @@ MODDIR=${0%/*}
 [ -d "$VZM_DATA" ] || mkdir -p "$VZM_DATA"
 
 if [ -f "$VZM_DATA/disable" ]; then
-    klog "Skipped init (safe mode active)"
     exit 0
 fi
 
@@ -16,5 +15,4 @@ if ! ensure_lkm_loaded; then
     exit 1
 fi
 
-klog "Kernel VFS API ready (post-fs-data)"
 exit 0

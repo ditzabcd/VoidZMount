@@ -22,13 +22,13 @@ if [ -s "$EXCLUSION_LIST" ]; then
     if [ -n "$uids" ]; then
         set -f
         # shellcheck disable=SC2086
-        "$VZM_BIN" uid add $uids >/dev/null 2>&1 || klogerr "failed to apply excluded UIDs"
+        "$VZM_BIN" uid add $uids >/dev/null 2>&1 || true
         set +f
     fi
 fi
 
 if [ -f "$ISOLATED_FLAG" ]; then
-    "$VZM_BIN" uid block_isolated on >/dev/null 2>&1 || klogerr "failed to enable isolated UID blocking"
+    "$VZM_BIN" uid block_isolated on >/dev/null 2>&1 || true
 fi
 
 exit 0

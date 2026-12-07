@@ -249,7 +249,12 @@ struct vzm_proxy_ctx {
 
 static bool vzm_rule_needs_readdir(struct vzm_leaf *leaf, struct vzm_rule *rule)
 {
-    return !leaf->native_file || rule->flags || !S_ISREG(d_backing_inode(rule->r_path.dentry)->i_mode);
+    struct inode *inode;
+
+    if (!leaf->native_file || rule->flags)
+        return true;
+    inode = vzm_rule_inode(rule);
+    return !inode || !S_ISREG(inode->i_mode);
 }
 
 static VZM_ACTOR_RET vzm_actor_proxy(struct dir_context *ctx, const char *name, int namelen, loff_t offset, u64 ino, unsigned int d_type)
@@ -422,7 +427,7 @@ static bool vzm_binding_matches_rule(struct inode *inode, const struct vzm_rule 
         return false;
     if (d != rule->r_path.dentry) {
         struct dentry *rd = rule->r_path.dentry;
-        if (d->d_parent != rd->d_parent || d->d_name.len != rd->d_name.len ||
+        if (!rd || d->d_parent != rd->d_parent || d->d_name.len != rd->d_name.len ||
             memcmp(d->d_name.name, rd->d_name.name, rd->d_name.len))
             return false;
     }
@@ -442,7 +447,7 @@ static struct dentry *vzm_materialize_rule(struct inode *dir, struct dentry *den
 {
     struct vzm_inode_info probe, *info = NULL;
     struct inode *inode;
-    struct dentry *res = ERR_PTR(rule_info->backing_child ? -ENOMEM : -ENODATA);
+    struct dentry *res = ERR_PTR(-ENOMEM);
 
     if (rule_info->r_path.dentry) {
         struct inode *old_inode = d_backing_inode(rule_info->r_path.dentry);
@@ -917,16 +922,17 @@ static int vzm_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 
 static ssize_t vzm_listxattr(struct dentry *dentry, char *buffer, size_t size)
 {
-    struct vzm_inode_info *info = d_backing_inode(dentry)->i_private;
+    struct inode *v_inode = d_backing_inode(dentry);
+    struct vzm_inode_info *info;
     struct inode *r_inode;
 
-    if (unlikely(!info))
+    if (unlikely(!v_inode || !(info = v_inode->i_private)))
         return -EIO;
     if (!info->r_path.dentry)
         return 0;
 
     r_inode = d_backing_inode(info->r_path.dentry);
-    if (!r_inode->i_op->listxattr)
+    if (!r_inode || !r_inode->i_op->listxattr)
         return 0;
     return r_inode->i_op->listxattr(info->r_path.dentry, buffer, size);
 }
@@ -941,10 +947,10 @@ static int vzm_getattr(IDMAP_ARG const struct path *path, struct kstat *stat, u3
     struct dentry *dentry = path->dentry;
 #endif
     struct inode *v_inode = d_backing_inode(dentry);
-    struct vzm_inode_info *info = v_inode->i_private;
+    struct vzm_inode_info *info;
     int res = 0;
 
-    if (unlikely(!info))
+    if (unlikely(!v_inode || !(info = v_inode->i_private)))
         return -EIO;
     if (unlikely(!info->r_path.dentry))
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
@@ -982,6 +988,8 @@ static int vzm_setattr(IDMAP_ARG struct dentry *dentry, struct iattr *attr)
         return 0;
 
     r_inode = d_backing_inode(r_dentry);
+    if (unlikely(!r_inode))
+        return -EIO;
     inode_lock(r_inode);
     err = notify_change(IDMAP_CALL r_dentry, attr, NULL);
     inode_unlock(r_inode);
@@ -1068,9 +1076,8 @@ static struct dentry *vzm_dir_lookup(struct inode *dir, struct dentry *dentry, u
         goto negative_dentry;
 
     r_dentry = info->r_path.dentry;
-    if (unlikely(!r_dentry))
+    if (unlikely(!r_dentry || !(r_dir = d_backing_inode(r_dentry))))
         goto negative_dentry;
-    r_dir = d_backing_inode(r_dentry);
 
     if (unlikely(r_dir->i_sb != dir->i_sb && !vzm_dir_lookup_tolerates_cross_sb(r_dir->i_sb))) {
         struct dentry *backing = vzm_lookup_one_len_unlocked(dname->name, r_dentry, dname->len);
@@ -1124,9 +1131,11 @@ static int vzm_xattr_get(const struct xattr_handler *handler, struct dentry *den
     struct vzm_xattr_proxy *proxy = container_of(handler, struct vzm_xattr_proxy, fake);
     if (vzm_inode_is_virtual(inode)) {
         struct vzm_inode_info *info = inode->i_private;
-        if (unlikely(!info || !info->r_path.dentry))
+        struct inode *r_inode;
+
+        if (unlikely(!info || !info->r_path.dentry || !(r_inode = d_inode(info->r_path.dentry))))
             return -ENODATA;
-        return __vfs_getxattr(info->r_path.dentry, d_inode(info->r_path.dentry), xattr_full_name(handler, name), buffer, size FLAGS_VAL);
+        return __vfs_getxattr(info->r_path.dentry, r_inode, xattr_full_name(handler, name), buffer, size FLAGS_VAL);
     }
     return proxy->orig->get(proxy->orig, dentry, inode, name, buffer, size FLAGS_VAL);
 }
@@ -1138,9 +1147,11 @@ static int vzm_xattr__get(const struct xattr_handler *handler, struct dentry *de
     struct vzm_xattr_proxy *proxy = container_of(handler, struct vzm_xattr_proxy, fake);
     if (vzm_inode_is_virtual(inode)) {
         struct vzm_inode_info *info = inode->i_private;
-        if (unlikely(!info || !info->r_path.dentry))
+        struct inode *r_inode;
+
+        if (unlikely(!info || !info->r_path.dentry || !(r_inode = d_inode(info->r_path.dentry))))
             return -ENODATA;
-        return __vfs_getxattr(info->r_path.dentry, d_inode(info->r_path.dentry), xattr_full_name(handler, name), buffer, size);
+        return __vfs_getxattr(info->r_path.dentry, r_inode, xattr_full_name(handler, name), buffer, size);
     }
 
     if (proxy->orig->__get)
@@ -1155,11 +1166,12 @@ static int vzm_xattr_set(const struct xattr_handler *handler, IDMAP_ARG struct d
     struct vzm_xattr_proxy *proxy = container_of(handler, struct vzm_xattr_proxy, fake);
     if (vzm_inode_is_virtual(inode)) {
         struct vzm_inode_info *info = inode->i_private;
+        struct inode *r_inode;
         const char *full_name;
 
-        if (unlikely(!info || !info->r_path.dentry))
+        if (unlikely(!info || !info->r_path.dentry || !(r_inode = d_inode(info->r_path.dentry))))
             return -ENODATA;
-        if (sb_rdonly(d_backing_inode(info->r_path.dentry)->i_sb))
+        if (sb_rdonly(r_inode->i_sb))
             return -EROFS;
         full_name = xattr_full_name(handler, name);
         if (buffer)
@@ -1178,16 +1190,6 @@ static int vzm_encode_fh(struct inode *inode, __u32 *fh, int *max_len, struct in
     if (!vzm_sop || !vzm_sop->orig_export_op || !vzm_sop->orig_export_op->encode_fh)
         return -EOPNOTSUPP;
     return vzm_sop->orig_export_op->encode_fh(inode, fh, max_len, parent);
-}
-
-static int vzm_shutdown_sync_fs(struct super_block *sb, int wait)
-{
-    struct vzm_sop *vzm_sop = vzm_get_vzm_sop(smp_load_acquire(&sb->s_op));
-    if (current->pid == 1)
-        vzm_shutdown_release();
-    if (vzm_sop && vzm_sop->orig_sop && vzm_sop->orig_sop->sync_fs)
-        return vzm_sop->orig_sop->sync_fs(sb, wait);
-    return 0;
 }
 
 static __always_inline bool vzm_is_our_dops(const struct vzm_dir_ops *iop, const struct dentry_operations *dop)
@@ -1390,7 +1392,6 @@ static void vzm_install_export_hook(struct vzm_sop *vzm_sop)
     vzm_sop->fake_export_op = *sb->s_export_op;
     vzm_sop->fake_export_op.encode_fh = vzm_encode_fh;
     smp_store_release(&sb->s_export_op, &vzm_sop->fake_export_op);
-    vzm_debug("export_ops hijacked for dev: 0x%x\n", sb->s_dev);
 }
 
 static int vzm_hijack_superblock(struct super_block *sb, bool with_xattr)
@@ -1418,14 +1419,11 @@ static int vzm_hijack_superblock(struct super_block *sb, bool with_xattr)
                 vzm_sop->fake_sop.drop_inode = vzm_hijacked_drop_inode;
                 vzm_sop->fake_sop.evict_inode = vzm_hijacked_evict_inode;
             }
-            if (!sb_rdonly(sb) && !vzm_is_pseudo_fs(sb))
-                vzm_sop->fake_sop.sync_fs = vzm_shutdown_sync_fs;
             smp_store_release(&sb->s_op, &vzm_sop->fake_sop);
             if (with_xattr)
                 vzm_install_export_hook(vzm_sop);
         }
         list_add_tail_rcu(&vzm_sop->list, &vzm_sb_list);
-        vzm_debug("Superblock hijacked for dev: 0x%x\n", sb->s_dev);
     } else if (!with_xattr || vzm_sop->fake_xattr) {
         return 0;
     } else {
@@ -1461,7 +1459,6 @@ static int vzm_hijack_superblock(struct super_block *sb, bool with_xattr)
         vzm_sop->orig_xattr = (const struct xattr_handler **)sb->s_xattr;
         vzm_sop->fake_xattr = new_array;
         smp_store_release((const struct xattr_handler ***)&sb->s_xattr, new_array);
-        vzm_debug("xattr handlers hijacked for dev: 0x%x\n", sb->s_dev);
     }
 
     return 0;
@@ -1522,7 +1519,6 @@ static inline int vzm_hijack_dir_ops(struct vzm_dir_node *dir_node, struct inode
     if (fop)
         smp_store_release(&inode->i_fop, &ops->fake_fop);
 
-    vzm_debug("Hijacked VFS ops for parent dir (ino: %lu)\n", (unsigned long)inode->i_ino);
     return 0;
 }
 
@@ -1668,7 +1664,6 @@ static void vzm_restore_superblocks(void)
             vzm_destroy_hijacked_inode(inode);
         spin_unlock(&sb->s_inode_list_lock);
         vzm_unhook_superblock_locked(vzm_sop);
-        vzm_debug("Restored superblock for dev: 0x%x\n", sb->s_dev);
     }
 }
 
@@ -1732,6 +1727,8 @@ static void vzm_rebuild_children(struct vzm_child_array *array, struct vzm_child
 
 static bool vzm_rules_need_readdir(struct vzm_leaf *leaf, struct vzm_rule_array *rules)
 {
+    if (!rules)
+        return false;
     for (int i = 0; i < rules->count; i++)
         if (vzm_rule_needs_readdir(leaf, &rules->rules[i]))
             return true;
@@ -1858,7 +1855,7 @@ static int vzm_unwrap_virtual_backing(struct path *path)
     struct vzm_inode_info *info;
     struct path backing;
 
-    if (!vzm_inode_is_virtual(inode))
+    if (!inode || !vzm_inode_is_virtual(inode))
         return 0;
     info = READ_ONCE(inode->i_private);
     if (!info || !info->r_path.dentry || !info->r_path.mnt)
@@ -1945,7 +1942,7 @@ static void vzm_resolve_anchor_locked(struct vzm_leaf *leaf)
     if (kern_path(leaf->paths, LOOKUP_FOLLOW, &anchor))
         return;
     inode = d_backing_inode(anchor.dentry);
-    if (!S_ISDIR(inode->i_mode)) {
+    if (!inode || !S_ISDIR(inode->i_mode)) {
         path_put(&anchor);
         return;
     }
@@ -2022,16 +2019,6 @@ static void vzm_reclaim(struct work_struct *work)
 
 static DECLARE_WORK(vzm_reclaim_work, vzm_reclaim);
 
-static bool vzm_shutdown_released;
-static void vzm_shutdown_release(void)
-{
-    if (READ_ONCE(vzm_shutdown_released))
-        return;
-    WRITE_ONCE(vzm_shutdown_released, true);
-    vzm_clear_state(VZM_CLEAR_UIDS | VZM_CLEAR_RULES);
-    flush_work(&vzm_reclaim_work);
-}
-
 static struct vzm_rule_array vzm_virtual_parent_rules = {
     .count = 1,
     .rules = { { .flags = VZM_FLAG_IS_DIR | VZM_FLAG_VIRTUAL_DIR } },
@@ -2055,7 +2042,7 @@ static void vzm_publish_rules_locked(struct vzm_leaf *leaf, struct vzm_rule_arra
     rcu_assign_pointer(leaf->rules, array);
     if (parent && before && !after)
         WRITE_ONCE(parent->readdir_count, parent->readdir_count - 1);
-    if (old != &vzm_virtual_parent_rules)
+    if (old && old != &vzm_virtual_parent_rules)
         vzm_retire_array_locked(old);
 }
 
@@ -2067,7 +2054,7 @@ static void vzm_retire_leaf_locked(struct vzm_leaf *leaf)
     RCU_INIT_POINTER(leaf->rules, NULL);
     leaf->next = vzm_retired_leaves;
     vzm_retired_leaves = leaf;
-    if (array != &vzm_virtual_parent_rules)
+    if (array && array != &vzm_virtual_parent_rules)
         vzm_retire_array_locked(array);
     else
         schedule_work(&vzm_reclaim_work);
@@ -2085,15 +2072,21 @@ static void vzm_prepare_native_file(struct vzm_leaf *leaf, struct vzm_dir_node *
         return;
     }
     struct vzm_rule_array *rules = rcu_dereference_protected(leaf->rules, lockdep_is_held(&vzm_mutex));
-    struct vzm_rule *rule = &rules->rules[0];
+    struct vzm_rule *rule;
     struct path path;
+    struct inode *inode;
 
-    if (dir_node->owner || rule->flags || !S_ISREG(d_backing_inode(rule->r_path.dentry)->i_mode))
+    if (!rules || !rules->count)
+        return;
+    rule = &rules->rules[0];
+    inode = vzm_rule_inode(rule);
+    if (!inode || dir_node->owner || rule->flags || !S_ISREG(inode->i_mode))
         return;
     if (vfs_path_lookup(parent->dentry, parent->mnt, name, 0, &path))
         return;
-    struct inode *inode = d_backing_inode(path.dentry);
-    if (path.dentry->d_parent == parent->dentry && S_ISREG(inode->i_mode) && inode->i_nlink == 1) {
+    inode = d_backing_inode(path.dentry);
+    if (inode && path.dentry->d_parent == parent->dentry &&
+        S_ISREG(inode->i_mode) && inode->i_nlink == 1) {
         leaf->v_ino = inode->i_ino;
         leaf->native_file = true;
     }
@@ -2122,8 +2115,15 @@ static int vzm_generate_virtual_topology(struct vzm_leaf *target, unsigned int u
                 err = -ENOTDIR;
                 break;
             }
-            if (parent->anchor.dentry && (err = vzm_hijack_dir_ops(parent->this_dir, d_backing_inode(parent->anchor.dentry))))
-                break;
+            if (parent->anchor.dentry) {
+                struct inode *anchor_inode = d_backing_inode(parent->anchor.dentry);
+                if (!anchor_inode) {
+                    err = -ENOENT;
+                    break;
+                }
+                if ((err = vzm_hijack_dir_ops(parent->this_dir, anchor_inode)))
+                    break;
+            }
             err = vzm_inject_child_locked(parent->this_dir, child, name, name_len);
             if (!err && parent->anchor.dentry) {
                 struct dentry *dentry = vzm_hash_and_lookup(parent->anchor.dentry, &(struct qstr)QSTR_INIT(name, name_len));
@@ -2143,8 +2143,10 @@ static int vzm_generate_virtual_topology(struct vzm_leaf *target, unsigned int u
         if (!found) {
             struct inode *inode = d_backing_inode(path.dentry);
             struct vzm_dir_node *dir = NULL;
-            bool virtual = inode->i_op == &vzm_dir_iops;
-            if (!S_ISDIR(inode->i_mode)) {
+            bool virtual = inode && inode->i_op == &vzm_dir_iops;
+            if (!inode) {
+                err = -ENOENT;
+            } else if (!S_ISDIR(inode->i_mode)) {
                 err = -ENOTDIR;
             } else if (virtual) {
                 dir = ((struct vzm_inode_info *)inode->i_private)->dir_node;
@@ -2258,9 +2260,6 @@ static int vzm_add_rule_locked(const char *v_path, const char *r_path, u16 v_len
     struct vzm_dir_node *new_dir = NULL;
     int pos = 0, count, new_count, err = 0, j = 0;
     bool fresh, replace = false;
-
-    if (READ_ONCE(vzm_shutdown_released))
-        return -ESHUTDOWN;
 
     while (v_len > 1 && v_path[v_len - 1] == '/')
         v_len--;
@@ -2707,12 +2706,7 @@ static struct key_type vzm_key_type = {
 
 static int __init voidzmount_init(void)
 {
-    int ret = register_key_type(&vzm_key_type);
-    if (ret)
-        vzm_err("Failed to register key type (err: %d)\n", ret);
-    else
-        vzm_info("VFS redirection subsystem loaded (v%s)\n", VOIDZMOUNT_VERSION);
-    return ret;
+    return register_key_type(&vzm_key_type);
 }
 
 static void __exit voidzmount_exit(void)
@@ -2721,7 +2715,6 @@ static void __exit voidzmount_exit(void)
     vzm_clear_state(VZM_CLEAR_UIDS | VZM_CLEAR_RULES | VZM_CLEAR_EXIT);
     flush_work(&vzm_reclaim_work);
     rcu_barrier();
-    vzm_info("VFS redirection subsystem unloaded\n");
 }
 
 MODULE_LICENSE("GPL");

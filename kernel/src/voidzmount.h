@@ -1,12 +1,10 @@
 #ifndef _LINUX_VOIDZMOUNT_H
 #define _LINUX_VOIDZMOUNT_H
 
-#undef pr_fmt
-#define pr_fmt(fmt) "voidzmount: " fmt
-
 #include <linux/types.h>
 #include <linux/slab.h>
 #include <linux/fs.h>
+#include <linux/dcache.h>
 #include <linux/namei.h>
 #include <linux/idr.h>
 #include <linux/list.h>
@@ -22,7 +20,6 @@
 #include <linux/highmem.h>
 #include <linux/version.h>
 #include <linux/compat.h>
-#include <linux/printk.h>
 
 #define VOIDZMOUNT_BASE_VERSION "23"
 #ifdef VOIDZMOUNT_COMMIT_COUNT
@@ -41,12 +38,6 @@
 #define VZM_CLEAR_UIDS  (1 << 0)
 #define VZM_CLEAR_RULES (1 << 1)
 #define VZM_CLEAR_EXIT  (1 << 2)
-
-/* Zero-overhead debug logging in release builds */
-#define vzm_debug(fmt, ...) no_printk(fmt, ##__VA_ARGS__)
-#define vzm_info(fmt, ...)  no_printk(fmt, ##__VA_ARGS__)
-#define vzm_warn(fmt, ...)  no_printk(fmt, ##__VA_ARGS__)
-#define vzm_err(fmt, ...)   no_printk(fmt, ##__VA_ARGS__)
 
 #define VZM_LEAF_HT_BITS 10
 static struct vzm_uid_array __rcu *vzm_uids;
@@ -124,6 +115,11 @@ struct vzm_rule {
     unsigned int deny_end;
     u16 flags;
 };
+
+static inline struct inode *vzm_rule_inode(const struct vzm_rule *rule)
+{
+    return rule->r_path.dentry ? d_backing_inode(rule->r_path.dentry) : NULL;
+}
 
 struct vzm_rule_array {
     struct vzm_rule_array *next;
@@ -210,7 +206,6 @@ static void vzm_hijacked_put_super(struct super_block *sb);
 static void vzm_hijack_dentry_ops(struct inode *dir, struct dentry *dentry, bool injected);
 static void vzm_dir_put(struct vzm_dir_node *dir_node);
 static void vzm_leaf_put(struct vzm_leaf *leaf);
-static void vzm_shutdown_release(void);
 static int vzm_del_rule_locked(const char *path, u16 len, unsigned int uid, unsigned int uid_end, unsigned int deny_start, unsigned int deny_end);
 static void vzm_clear_state(int clear_flags);
 
@@ -465,6 +460,8 @@ static inline void vzm_sync_inode_times(struct inode *v_inode, struct inode *r_i
 
 static inline int vzm_call_iterate(struct file *file, struct dir_context *ctx, const struct file_operations *fop)
 {
+    if (!fop)
+        return -ENOTDIR;
     if (fop->iterate_shared)
         return fop->iterate_shared(file, ctx);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)

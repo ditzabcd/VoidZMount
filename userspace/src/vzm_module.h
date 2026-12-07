@@ -136,7 +136,12 @@ static inline int vzm_catalog_add_module(struct vzm_catalog *cat, const char *mo
     m->mod_id = vzm_strndup_heap(mod_id, id_len);
     m->name = vzm_strndup_heap(name, name_len);
     m->root = vzm_strndup_heap(root, root_len);
-    if (!m->mod_id || !m->name || !m->root) return -ENOMEM;
+    if (!m->mod_id || !m->name || !m->root) {
+        free(m->mod_id);
+        free(m->name);
+        free(m->root);
+        return -ENOMEM;
+    }
     m->mod_id_len = id_len;
     m->name_len = name_len;
     m->root_len = root_len;
@@ -160,7 +165,11 @@ static inline int vzm_catalog_add_mapping(struct vzm_catalog *cat, int module,
     struct vzm_mapping *m = &cat->maps[cat->nmaps];
     m->vpath = vzm_strndup_heap(vpath, vlen);
     m->real = vzm_strndup_heap(real, rlen);
-    if (!m->vpath || !m->real) return -ENOMEM;
+    if (!m->vpath || !m->real) {
+        free(m->vpath);
+        free(m->real);
+        return -ENOMEM;
+    }
     m->vpath_len = vlen;
     m->real_len = rlen;
     m->dir = dir;
@@ -385,7 +394,12 @@ static inline void vzm_emit(struct vzm_walk *ctx, unsigned int flags) {
         if (!(flags & VZM_FLAG_WHITEOUT)) return;
         rc = vzm_collect_mapping(ctx, flags);
     } else {
-        const char *real = (ctx->payload->cmd == VZM_CMD_ADD_RULE && !(flags & VZM_FLAG_WHITEOUT)) ? ctx->path : NULL;
+        unsigned int cmd = ctx->payload->cmd;
+        const char *real;
+
+        if (cmd != VZM_CMD_ADD_RULE && cmd != VZM_CMD_DEL_RULE)
+            return;
+        real = (cmd == VZM_CMD_ADD_RULE && !(flags & VZM_FLAG_WHITEOUT)) ? ctx->path : NULL;
         rc = vzm_queue_rule(ctx->payload, &global_rule, flags, NULL, vzm_vpath(ctx), real);
     }
     if (rc && !ctx->error) ctx->error = rc;
@@ -672,7 +686,7 @@ static inline int vzm_cmd_module_list(struct vzm_workspace *ws, const struct vzm
             break;
         }
 
-        struct vzm_walk ctx = { .catalog = ws->payload.data_size ? &cat : NULL };
+        struct vzm_walk ctx = { .catalog = &cat };
         if (S_ISLNK(lst.st_mode)) {
             char link_path[PATH_MAX];
             if ((sizeof(modules_dir) - 1) + 1 + id_len + 1 > sizeof(link_path)) {

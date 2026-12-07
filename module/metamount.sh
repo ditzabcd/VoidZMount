@@ -15,12 +15,10 @@ if ! ensure_lkm_loaded; then
 fi
 
 if ! _lock_acquire "$VZM_DATA/.inject.flock" 120; then
-    klogerr "failed to acquire injection lock"
     exit 1
 fi
 trap 'exit 1' INT TERM
 
-klog "VFS injection started"
 status=0
 
 for mod_path in "$MODULES_DIR"/*; do
@@ -36,10 +34,7 @@ for mod_path in "$MODULES_DIR"/*; do
 done
 
 if [ "$status" -eq 0 ]; then
-    klog "VFS injection completed"
     set_prop_desc "$BASE_DESC"
-else
-    klogerr "VFS injection completed with errors"
 fi
 
 exit "$status"

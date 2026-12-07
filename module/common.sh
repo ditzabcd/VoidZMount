@@ -4,13 +4,8 @@
 VZM_DATA="/data/adb/voidzmount"
 VZM_BIN="$MODDIR/bin/vzm"
 BOOT_SEMAPHORE="$VZM_DATA/.booting"
-DUMP_RULES_FLAG="$VZM_DATA/dump_rules"
 PROP_FILE="$MODDIR/module.prop"
 BASE_DESC="Lightweight kernel-level VFS path redirection metamodule."
-
-klog() { :; }
-klogwarn() { :; }
-klogerr() { :; }
 
 set_prop_desc() {
     [ -f "$PROP_FILE" ] || return 0
@@ -61,7 +56,6 @@ load_ko() {
         return 0
     fi
 
-    klogerr "LKM load failed: ${ko##*/}"
     return 1
 }
 
@@ -86,7 +80,6 @@ _lock_release() {
 
 bootloop_check() {
     if ! _lock_acquire "$VZM_DATA/.boot.flock" 15; then
-        klogerr "failed to acquire boot lock"
         return 1
     fi
 
@@ -98,13 +91,11 @@ bootloop_check() {
         read -r prev < "$BOOT_SEMAPHORE" 2>/dev/null
         [ -z "$prev" ] && prev="MISSING"
         if [ "$prev" != "$current" ]; then
-            klogerr "Bootloop detected (prev=$prev current=$current)"
             _lock_release
             disable_module "Bootloop Prevented"
             return 1
         fi
     else
-        klog "Boot guard armed"
         printf '%s\n' "$current" > "$BOOT_SEMAPHORE"
     fi
 
@@ -116,7 +107,6 @@ ensure_lkm_loaded() {
     "$VZM_BIN" version >/dev/null 2>&1 && return 0
 
     if ! _lock_acquire "$VZM_DATA/.lkm.flock" 60; then
-        klogerr "failed to acquire LKM lock"
         return 1
     fi
 
@@ -125,15 +115,11 @@ ensure_lkm_loaded() {
         return 0
     fi
 
-    klog "Loading LKM..."
     if ! load_ko "$MODDIR/lkm/voidzmount.ko"; then
         _lock_release
         return 1
     fi
 
-    klog "LKM ready"
     _lock_release
     return 0
 }
-
-dump_all_rules_logcat() { :; }
