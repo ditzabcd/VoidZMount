@@ -11,12 +11,14 @@ VoidZMount redirects filesystem paths and injects virtual files directly inside 
 VoidZMount operates entirely within the kernel VFS layer rather than utilizing traditional mount namespaces or overlay file systems.
 
 ### How It Works
+
 1. **Key-Type Payload Interface:** The module registers a custom Linux key type (`voidzmount`). Userspace passes a single page-aligned 4KB payload through `add_key` to deliver rules, UIDs, and control commands to the kernel.
 2. **VFS Hooking:** Rather than mounting file systems, VoidZMount intercepts and hijacks superblock operations (`super_operations`), inode operations (`inode_operations`), file operations (`file_operations`), dentry operations (`dentry_operations`), and extended attribute handlers (`s_xattr`) on the filesystem that backs each rule.
 3. **Virtual Inodes & Leaves:** Virtual paths are indexed in a 1024-bucket kernel hash table (`vzm_leaves_ht`) and represented via virtual inodes created with `iget5_locked` and custom `i_private` metadata (`struct vzm_inode_info`). Lookups, readdir, open, read, write, mmap, and xattr operations transparently proxy to backing real files or directories.
 4. **RCU & UID Bitmap Fast Path:** Path and UID matching leverage lock-free RCU lookups; a 1024-bit UID bitmap rejects non-matching UIDs before the sorted UID array is scanned.
 
 ### Why It Is Not OverlayFS or Magic Mount
+
 - **No Mount Entries:** VoidZMount does not create mount points in `/proc/mounts`, mount namespaces, or loop devices.
 - **Direct VFS Proxying:** Instead of overlaying whole directory trees, it targets specific virtual-to-real file mappings at the inode and dentry level.
 - **Low Memory Footprint:** Allocates virtual inodes and per-rule arrays only for configured paths; there is no parallel mount or copied directory tree.
@@ -43,6 +45,7 @@ VoidZMount operates entirely within the kernel VFS layer rather than utilizing t
 ## Build & CI System
 
 VoidZMount is built automatically via GitHub Actions:
+
 - **LKM Matrix Builds (`build-lkm.yml`):** Compiles `voidzmount.ko` against multiple Android GKI KMI versions (5.10, 5.15, 6.1, 6.6, 6.12, 6.18) for both `arm64` and `x86_64`.
 - **Userspace & CLI (`build.yml`):** Compiles the freestanding, static Zig-optimized `vzm` CLI binary and `lkmloader`.
 - **Packaging & Releases (`release.yml`):** Automatically packages modules and publishes release archives upon version bump commits.
@@ -94,3 +97,17 @@ vzm uid block_isolated on|off
 ## License
 
 Licensed under the [GNU General Public License v3.0](LICENSE).
+
+---
+
+## Acknowledgments
+
+Special thanks to the developers and contributors of [NoMount](https://github.com/maxsteeel/nomount).
+
+NoMount was consulted during the research and exploration of mountless Android module management and VFS-based approaches. We acknowledge the prior work and technical contributions of its original authors.
+
+VoidZMount maintains its own project identity and development direction.
+
+**Original project:** https://github.com/maxsteeel/nomount
+
+All third-party code remains subject to its respective copyright notices and license terms.
