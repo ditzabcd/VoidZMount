@@ -97,17 +97,3 @@ vzm uid block_isolated on|off
 ## License
 
 Licensed under the [GNU General Public License v3.0](LICENSE).
-
----
-
-## Acknowledgments
-
-Special thanks to the developers and contributors of [NoMount](https://github.com/maxsteeel/nomount).
-
-NoMount was consulted during the research and exploration of mountless Android module management and VFS-based approaches. We acknowledge the prior work and technical contributions of its original authors.
-
-VoidZMount maintains its own project identity and development direction.
-
-**Original project:** https://github.com/maxsteeel/nomount
-
-All third-party code remains subject to its respective copyright notices and license terms.
