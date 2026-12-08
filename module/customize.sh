@@ -7,10 +7,13 @@ ui_print "======================================="
 ui_print " "
 
 ARCH_BIN="$ARCH"
-[ "$ARCH_BIN" = "x64" ] && ARCH_BIN="x86_64"
 LOADER_BIN="$ARCH_BIN"
 [ "$LOADER_BIN" = "arm64" ] && LOADER_BIN="aarch64"
 ui_print "- Architecture: $ARCH_BIN"
+if [ "$ARCH_BIN" != "arm64" ] && [ "$ARCH_BIN" != "arm" ]; then
+    abort "! Unsupported architecture: $ARCH_BIN (arm64 or armv7 required)"
+fi
+[ "$ARCH_BIN" = "arm" ] && ui_print "  [!] armv7 kernel: no matching LKM is currently built"
 
 if [ "$KSU" = "true" ] || command -v ksud >/dev/null 2>&1 || [ -x /data/adb/ksu/bin/ksud ]; then
     ROOT_IMP=ksu
@@ -81,8 +84,8 @@ try_load_ko() {
 }
 
 load_ko_for_kernel() {
-    local kver="$1" akver="$2" arch_sfx="$3"
-    local exact="$MODPATH/lkm/voidzmount-${akver}-${kver}${arch_sfx}.ko"
+    local kver="$1" akver="$2"
+    local exact="$MODPATH/lkm/voidzmount-${akver}-${kver}.ko"
     local found=0 mod
 
     if [ -n "$akver" ] && [ -f "$exact" ]; then
@@ -94,7 +97,7 @@ load_ko_for_kernel() {
         fi
     fi
 
-    for mod in "$MODPATH"/lkm/voidzmount*-"${kver}${arch_sfx}.ko"; do
+    for mod in "$MODPATH"/lkm/voidzmount*-"${kver}.ko"; do
         [ -f "$mod" ] || continue
         [ "$mod" = "$exact" ] && continue
         found=1
@@ -113,8 +116,6 @@ OLD_MODPATH="/data/adb/modules/voidzmount"
 KREL=$(uname -r)
 KVER=$(printf '%s' "$KREL" | cut -d'.' -f1,2)
 AKVER=$(printf '%s' "$KREL" | grep -oE 'android[0-9]+' | head -n 1)
-ARCH_SFX=""
-[ "$ARCH_BIN" = "x86_64" ] && ARCH_SFX="-x86_64"
 
 ui_print "- Kernel: $KVER (${AKVER:-custom})"
 ui_print "- Rules: $VZM_CONFIG"
@@ -122,7 +123,7 @@ ui_print "- Rules: $VZM_CONFIG"
 if driver_present; then
     if grep -q '^voidzmount ' /proc/modules 2>/dev/null; then
         ui_print "  [*] Active LKM detected; staging driver update..."
-        load_ko_for_kernel "$KVER" "$AKVER" "$ARCH_SFX"
+        load_ko_for_kernel "$KVER" "$AKVER"
         case $? in
             0) ui_print "  [+] New driver staged for next reboot." ;;
             2) ui_print "  [*] Keeping currently loaded LKM." ;;
@@ -136,7 +137,7 @@ if driver_present; then
     fi
 else
     ui_print "  [*] Built-in support absent; loading LKM..."
-    if load_ko_for_kernel "$KVER" "$AKVER" "$ARCH_SFX"; then
+    if load_ko_for_kernel "$KVER" "$AKVER"; then
         :
     elif [ -f "$OLD_MODPATH/lkm/voidzmount.ko" ]; then
         ui_print "  [!] Restoring previous working LKM..."

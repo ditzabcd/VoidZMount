@@ -46,14 +46,6 @@
     #define VZM_XATTR_GET_FLAGS 0
 #endif
 
-#if VZM_XATTR_GET_FLAGS
-    #define VZM_XATTR_GET_DECL , int flags
-    #define VZM_XATTR_GET_FWD  , flags
-#else
-    #define VZM_XATTR_GET_DECL
-    #define VZM_XATTR_GET_FWD
-#endif
-
 /* dir_context actor return type changed from int to bool in 6.1 */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
     #define VZM_ACTOR_RET bool

@@ -1,3 +1,11 @@
+/*
+ * VoidZMount kernel VFS engine.
+ *
+ * Derived from NoMount (https://github.com/maxsteeel/nomount),
+ * Copyright (C) maxsteeel, GPL-2.0. Modifications by the VoidZMount authors.
+ * See the "License and attribution" section of README.md.
+ */
+
 #ifndef _LINUX_VOIDZMOUNT_H
 #define _LINUX_VOIDZMOUNT_H
 

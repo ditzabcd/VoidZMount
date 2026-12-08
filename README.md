@@ -111,20 +111,25 @@ insmod /data/adb/modules/voidzmount/lkm/voidzmount.ko
 ## Requirements
 
 - **Root manager:** KernelSU with metamodule support, or APatch.
-- **Kernel:** Linux 5.10, 5.15, 6.1, 6.6, 6.12, or 6.18. Android GKI
-  artifacts target `arm64` and `x86_64`.
+- **Kernel:** Android GKI `arm64` (armv8-a), Linux 5.10, 5.15, 6.1, 6.6,
+  6.12, or 6.18.
 - **Matching kernel:** The LKM must match the running kernel's KMI and
   vermagic. Custom and vendor kernels may require an in-tree build.
 
-Version-dependent kernel APIs are isolated in `kernel/src/vzm_compat.h`;
-kernels older than 5.10 are rejected at compile time.
+`armv7-a` is a secondary target. The 32-bit `lkmloader` is built, but no
+armv7 kernel module is produced: Android GKI has no 32-bit KMI. Running the
+driver on an armv7 kernel is **NOT VERIFIED**.
+
+Version-dependent kernel APIs are isolated in `kernel/src/vzm_compat.h` and
+`kernel/src/Makefile`; kernels older than 5.10 are rejected at compile time.
+The xattr ABI is selected by probing the actual `include/linux/xattr.h`.
 
 ### Build
 
-- `build-lkm.yml` builds `voidzmount.ko` for the six KMIs on `arm64` and
-  `x86_64`.
+- `build-lkm.yml` builds `voidzmount.ko` for the eight Android GKI KMIs on
+  `arm64`.
 - `build.yml` packages the module scripts, default configuration, and the
-  `lkmloader` helper.
+  `lkmloader` helpers (`aarch64`, `arm`).
 - In-tree: run `kernel/setup.sh --local <repo>/kernel/src` from a kernel tree
   and enable `CONFIG_VOIDZMOUNT`.
 
@@ -154,26 +159,27 @@ not persist anything else outside its own directory.
 
 ## Compatibility
 
-Verified locally by compiling and linking the module against official
-kernel.org source, `x86_64_defconfig`, host GCC, for each version.
+Built by GitHub Actions with the Android GKI DDK (`ghcr.io/ylarod/ddk-min`),
+per KMI, `arm64`, using LLVM and the DDK kernel tree. The table reflects the
+successful CI run for commit `78a5f68` (all jobs passed).
 
 | Target | Status |
 |--------|--------|
-| Vanilla x86_64: 5.10, 5.15, 6.1, 6.6, 6.12, 6.18 | **PASS** (compile + link) |
-| Android GKI 5.10 / 5.15 / 6.1 / 6.6 / 6.12 / 6.18, arm64 | **NOT VERIFIED** |
-| Android GKI, x86_64 | **NOT VERIFIED** |
-| ARM64 cross-build | **NOT VERIFIED** |
-| Vermagic / symbol CRC / MODVERSIONS | **NOT VERIFIED** |
+| GKI `android12-5.10` arm64 | **PASS** (DDK build + modpost) |
+| GKI `android13-5.10` arm64 | **PASS** (DDK build + modpost) |
+| GKI `android13-5.15` arm64 | **PASS** (DDK build + modpost) |
+| GKI `android14-5.15` arm64 | **PASS** (DDK build + modpost) |
+| GKI `android14-6.1` arm64 | **PASS** (DDK build + modpost) |
+| GKI `android15-6.6` arm64 | **PASS** (DDK build + modpost) |
+| GKI `android16-6.12` arm64 | **PASS** (DDK build + modpost) |
+| GKI `android17-6.18` arm64 | **PASS** (DDK build + modpost) |
+| armv7-a kernel module | **NOT VERIFIED / not produced** |
 | Runtime VFS behavior on Android | **NOT VERIFIED** |
+| Device install, boot, and uninstall | **NOT VERIFIED** |
 
-Local builds used `KBUILD_MODPOST_WARN=1` because `modules_prepare` trees have
-no `Module.symvers`; compilation is real, but exported-symbol resolution was not
-checked. Static inspection of GKI source shows the required VFS and MM symbols
-are exported, but this is not a substitute for a DDK build or a device test.
-
-**No Android GKI or ARM64 build has been produced or run in this repository's
-local verification.** The `build-lkm.yml` matrix is the intended validation
-path and has not been confirmed end-to-end here.
+Successful modpost means the DDK kernel tree resolved the required exported
+symbols for each KMI. It does not prove runtime behavior, vermagic on a
+specific device build, or vendor-kernel compatibility.
 
 ---
 
@@ -206,6 +212,12 @@ VoidZMount is maintained by ditzz/karr.
 Special thanks to the developers and contributors of
 [NoMount](https://github.com/maxsteeel/nomount). NoMount was consulted during
 research into mountless VFS approaches, and the VoidZMount kernel engine shares
-provenance with that work. VoidZMount maintains its own identity and direction;
-all third-party code remains subject to its own copyright notices and license
-terms.
+provenance with that work.
+
+`kernel/src/voidzmount.c` and `kernel/src/voidzmount.h` are derived from
+NoMount's GPL-2.0 kernel sources and retain that attribution. They are not a
+clean-room implementation. The project-level LICENSE is GPL-3.0; the derived
+kernel files remain subject to their original GPL-2.0 terms.
+
+VoidZMount maintains its own identity and direction; all third-party code
+remains subject to its own copyright notices and license terms.

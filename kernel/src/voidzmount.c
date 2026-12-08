@@ -1,3 +1,11 @@
+/*
+ * VoidZMount kernel VFS engine.
+ *
+ * Derived from NoMount (https://github.com/maxsteeel/nomount),
+ * Copyright (C) maxsteeel, GPL-2.0. Modifications by the VoidZMount authors.
+ * See the "License and attribution" section of README.md.
+ */
+
 #include "voidzmount.h"
 #include <linux/init.h>
 #include <linux/fs.h>
@@ -1127,9 +1135,9 @@ struct vzm_xattr_proxy {
     const struct xattr_handler *orig;
 };
 
-static int vzm_xattr_get(const struct xattr_handler *handler, struct dentry *dentry,
-                       struct inode *inode, const char *name, void *buffer, size_t size
-                       VZM_XATTR_GET_DECL)
+static int vzm_xattr_get_common(const struct xattr_handler *handler, struct dentry *dentry,
+                                struct inode *inode, const char *name, void *buffer,
+                                size_t size, int flags)
 {
     struct vzm_xattr_proxy *proxy = container_of(handler, struct vzm_xattr_proxy, fake);
     if (vzm_inode_is_virtual(inode)) {
@@ -1138,11 +1146,33 @@ static int vzm_xattr_get(const struct xattr_handler *handler, struct dentry *den
 
         if (unlikely(!info || !info->r_path.dentry || !(r_inode = d_inode(info->r_path.dentry))))
             return -ENODATA;
-        return __vfs_getxattr(info->r_path.dentry, r_inode, xattr_full_name(handler, name), buffer, size
-                              VZM_XATTR_GET_FWD);
+#if VZM_XATTR_GET_FLAGS
+        return __vfs_getxattr(info->r_path.dentry, r_inode, xattr_full_name(handler, name), buffer, size, flags);
+#else
+        return __vfs_getxattr(info->r_path.dentry, r_inode, xattr_full_name(handler, name), buffer, size);
+#endif
     }
-    return proxy->orig->get(proxy->orig, dentry, inode, name, buffer, size VZM_XATTR_GET_FWD);
+#if VZM_XATTR_GET_FLAGS
+    return proxy->orig->get(proxy->orig, dentry, inode, name, buffer, size, flags);
+#else
+    return proxy->orig->get(proxy->orig, dentry, inode, name, buffer, size);
+#endif
 }
+
+#if VZM_XATTR_GET_FLAGS
+static int vzm_xattr_get(const struct xattr_handler *handler, struct dentry *dentry,
+                         struct inode *inode, const char *name, void *buffer,
+                         size_t size, int flags)
+{
+    return vzm_xattr_get_common(handler, dentry, inode, name, buffer, size, flags);
+}
+#else
+static int vzm_xattr_get(const struct xattr_handler *handler, struct dentry *dentry,
+                         struct inode *inode, const char *name, void *buffer, size_t size)
+{
+    return vzm_xattr_get_common(handler, dentry, inode, name, buffer, size, 0);
+}
+#endif
 
 #ifdef VZM_HAS_XATTR__GET
 static int vzm_xattr__get(const struct xattr_handler *handler, struct dentry *dentry,
