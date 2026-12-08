@@ -47,9 +47,15 @@ jobs:
         run: |
           mkdir -p module/bin
           git clone --depth 1 https://github.com/maxsteeel/lkmloader.git lkmloader_src
-          make -C lkmloader_src TARGET=aarch64
-          make -C lkmloader_src TARGET=arm
-          make -C lkmloader_src TARGET=x86_64
+          # The upstream Makefile appends "-linux" to TARGET. Use full zig
+          # triples so arm can select musl instead of an unavailable arm-linux libc.
+          sed -i 's/-target $(TARGET)-linux/-target $(TARGET)/' lkmloader_src/Makefile
+          make -C lkmloader_src TARGET=aarch64-linux
+          make -C lkmloader_src TARGET=arm-linux-musleabi
+          make -C lkmloader_src TARGET=x86_64-linux
+          mv lkmloader_src/lkmloader-aarch64-linux lkmloader_src/lkmloader-aarch64
+          mv lkmloader_src/lkmloader-arm-linux-musleabi lkmloader_src/lkmloader-arm
+          mv lkmloader_src/lkmloader-x86_64-linux lkmloader_src/lkmloader-x86_64
 
           ./sstrip -z lkmloader_src/lkmloader-*
           mv lkmloader_src/lkmloader-* module/bin/

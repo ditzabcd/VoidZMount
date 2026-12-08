@@ -1128,7 +1128,8 @@ struct vzm_xattr_proxy {
 };
 
 static int vzm_xattr_get(const struct xattr_handler *handler, struct dentry *dentry,
-                       struct inode *inode, const char *name, void *buffer, size_t size)
+                       struct inode *inode, const char *name, void *buffer, size_t size
+                       VZM_XATTR_GET_DECL)
 {
     struct vzm_xattr_proxy *proxy = container_of(handler, struct vzm_xattr_proxy, fake);
     if (vzm_inode_is_virtual(inode)) {
@@ -1137,9 +1138,10 @@ static int vzm_xattr_get(const struct xattr_handler *handler, struct dentry *den
 
         if (unlikely(!info || !info->r_path.dentry || !(r_inode = d_inode(info->r_path.dentry))))
             return -ENODATA;
-        return __vfs_getxattr(info->r_path.dentry, r_inode, xattr_full_name(handler, name), buffer, size);
+        return __vfs_getxattr(info->r_path.dentry, r_inode, xattr_full_name(handler, name), buffer, size
+                              VZM_XATTR_GET_FWD);
     }
-    return proxy->orig->get(proxy->orig, dentry, inode, name, buffer, size);
+    return proxy->orig->get(proxy->orig, dentry, inode, name, buffer, size VZM_XATTR_GET_FWD);
 }
 
 #ifdef VZM_HAS_XATTR__GET
