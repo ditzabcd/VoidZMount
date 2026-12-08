@@ -37,9 +37,10 @@
 
 /*
  * Android common kernel 5.10 still passes @flags to xattr_handler->get and
- * __vfs_getxattr(); upstream 5.10 and all 5.15+ kernels do not.
+ * __vfs_getxattr(); upstream 5.10 and all 5.15+ kernels do not. The Makefile
+ * sets VZM_XATTR_GET_HAS_FLAGS by probing the actual header.
  */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0) && defined(CONFIG_ANDROID)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0) && defined(VZM_XATTR_GET_HAS_FLAGS)
     #define VZM_XATTR_GET_FLAGS 1
 #else
     #define VZM_XATTR_GET_FLAGS 0

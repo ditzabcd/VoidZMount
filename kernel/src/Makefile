@@ -2,6 +2,11 @@ obj-$(CONFIG_VOIDZMOUNT) += voidzmount.o
 
 VOIDZMOUNT_COMMIT_COUNT ?= 0
 
+# Android common kernel 5.10 passes flags to xattr_handler->get; upstream 5.10
+# does not. Both report the same version, so probe the actual header.
+VZM_XATTR_GET_FLAGS := $(shell awk '/int \(\*get\)/{f=1} f{printf "%s ",$$0} f&&/;/{exit}' $(srctree)/include/linux/xattr.h 2>/dev/null | grep -q 'int flags' && echo y)
+ccflags-$(VZM_XATTR_GET_FLAGS) += -DVZM_XATTR_GET_HAS_FLAGS
+
 ccflags-y += -std=gnu11 \
              -O2 \
              -DVOIDZMOUNT_COMMIT_COUNT=\"$(VOIDZMOUNT_COMMIT_COUNT)\" \
