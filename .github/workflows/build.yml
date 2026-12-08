@@ -32,11 +32,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup zig
-        uses: jetsung/setup-zig@v0.0.4
-        with:
-          version: master
-
       - name: Build sstrip
         run: |
           curl -fsSL https://distfiles.gentoo.org/distfiles/1e/ELFkickers-3.2.tar.gz | tar -xz
@@ -44,32 +39,13 @@ jobs:
           cp ELFkickers-3.2/sstrip/sstrip .
           chmod +x ./sstrip
 
-      - name: Compile vzm
-        run: |
-          mkdir -p bin module/bin
-          cd userspace/src
-
-          zig cc -target aarch64-linux -Oz -Xclang -Oz -mcmodel=tiny -static -ffreestanding -flto \
-            -fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables \
-            -ffunction-sections -fdata-sections -Wl,--gc-sections,-z,norelro \
-            -mllvm -enable-machine-outliner=always vzm.c -o ../../bin/vzm-arm64
-
-          zig cc -target arm-linux -Oz -Xclang -Oz -static -ffreestanding -flto \
-            -fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables \
-            -ffunction-sections -fdata-sections -Wl,--gc-sections,-z,norelro \
-            vzm.c -o ../../bin/vzm-arm
-
-          zig cc -target x86_64-linux -Oz -Xclang -Oz -static -ffreestanding -flto \
-            -fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables \
-            -ffunction-sections -fdata-sections -Wl,--gc-sections,-z,norelro \
-            vzm.c -o ../../bin/vzm-x86_64
-
-          cd ../../bin
-          ../sstrip -z vzm-*
-          mv vzm-* ../module/bin/
-
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
       - name: Compile lkmloader
         run: |
+          mkdir -p module/bin
           git clone --depth 1 https://github.com/maxsteeel/lkmloader.git lkmloader_src
           make -C lkmloader_src TARGET=aarch64
           make -C lkmloader_src TARGET=arm

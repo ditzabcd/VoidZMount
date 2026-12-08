@@ -16,7 +16,6 @@
 #include <linux/file.h>
 #include <linux/magic.h>
 #include <linux/exportfs.h>
-#include <linux/key-type.h>
 #include <linux/highmem.h>
 #include <linux/version.h>
 #include <linux/compat.h>
@@ -28,7 +27,7 @@
     #define VOIDZMOUNT_VERSION VOIDZMOUNT_BASE_VERSION
 #endif
 
-#define VZM_MAGIC_SIG 0x564F49445A4D4E54ULL /* "VOIDZMNT" */
+#define VZM_MAGIC_SIG 0x564F49445A4D4E54ULL /* hash domain separator: "VOIDZMNT" */
 #define VZM_FLAG_IS_DIR      (1 << 0)
 #define VZM_FLAG_VIRTUAL_DIR (1 << 1)
 #define VZM_FLAG_WHITEOUT    (1 << 2)
@@ -298,178 +297,7 @@ static inline int vzm_uid_add(uid_t target)
     return 0;
 }
 
-static inline int vzm_uid_del(uid_t target)
-{
-    struct vzm_uid_array *old, *new_arr = NULL;
-    int count, target_idx = -1;
-
-    if (!(old = rcu_dereference_protected(vzm_uids, lockdep_is_held(&vzm_mutex))))
-        return -ENOENT;
-    count = old->count;
-    for (int i = 0; i < count; i++) {
-        if (old->uids[i] >= target) {
-            if (old->uids[i] == target)
-                target_idx = i;
-            break;
-        }
-    }
-    if (target_idx < 0)
-        return -ENOENT;
-
-    if (count > 1) {
-        if (!(new_arr = kmalloc(sizeof(*new_arr) + (count - 1) * sizeof(uid_t), GFP_KERNEL)))
-            return -ENOMEM;
-        new_arr->count = count - 1;
-        if (target_idx > 0)
-            memcpy(new_arr->uids, old->uids, target_idx * sizeof(uid_t));
-        if (target_idx < count - 1)
-            memcpy(new_arr->uids + target_idx, old->uids + target_idx + 1, (count - target_idx - 1) * sizeof(uid_t));
-        memset(new_arr->bloom_mask, 0, sizeof(new_arr->bloom_mask));
-        for (int i = 0; i < new_arr->count; i++)
-            vzm_uid_bloom_set(new_arr, new_arr->uids[i]);
-    }
-
-    rcu_assign_pointer(vzm_uids, new_arr);
-    kfree_rcu(old, rcu);
-    return 0;
-}
-
-/* ============================ */
-/* VOIDZMOUNT PAYLOAD PROTOCOL  */
-/* ============================ */
-
-enum {
-    VZM_CMD_UNSPEC = 0,
-    VZM_CMD_GET_VERSION,
-    VZM_CMD_ADD_RULE,
-    VZM_CMD_DEL_RULE,
-    VZM_CMD_ADD_UID,
-    VZM_CMD_DEL_UID,
-    VZM_CMD_CLEAR_ALL,
-    VZM_CMD_CLEAR_RULES,
-    VZM_CMD_CLEAR_UIDS,
-    VZM_CMD_GET_LIST,
-    VZM_CMD_GET_UIDS,
-    VZM_CMD_BLOCK_ISOLATED_UIDS,
-    VZM_CMD_GET_ISOLATED_STATE,
-};
-
-struct vzm_payload {
-    u64 magic;
-    u32 cmd;
-    u32 target_uid;
-    int status;
-    u32 arg1;
-    u32 data_size;
-    char buffer[4068];
-} __attribute__((packed));
-
-struct vzm_rule_hdr {
-    u32 flags;
-    u32 uid;
-    u32 uid_end;
-    u32 deny_start;
-    u32 deny_end;
-    u16 v_len;
-    u16 r_len;
-} __attribute__((packed));
-
-struct vzm_del_hdr {
-    u32 uid;
-    u32 uid_end;
-    u32 deny_start;
-    u32 deny_end;
-    u16 v_len;
-} __attribute__((packed));
-
-/* Kernel Version Compatibility Macros */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
-    #define IDMAP_PATH(path) mnt_idmap((path).mnt),
-    #define IDMAP_ARG struct mnt_idmap *idmap,
-    #define IDMAP_CALL idmap,
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
-    #define IDMAP_PATH(path) mnt_user_ns((path).mnt),
-    #define IDMAP_ARG struct user_namespace *mnt_userns,
-    #define IDMAP_CALL mnt_userns,
-#else
-    #define IDMAP_PATH(path)
-    #define IDMAP_ARG
-    #define IDMAP_CALL
-#endif
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
-    #define VZM_ACTOR_RET bool
-    #define VZM_ACTOR_CONTINUE true
-#else
-    #define VZM_ACTOR_RET int
-    #define VZM_ACTOR_CONTINUE 0
-#endif
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
-    #define vzm_inode_is_new(inode) (inode_state_read_once(inode) & I_NEW)
-#else
-    #define vzm_inode_is_new(inode) (inode->i_state & I_NEW)
-#endif
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
-#define sb_rdonly(sb) ((sb)->s_flags & MS_RDONLY)
-#endif
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0)
-    #define FLAGS_ARG , int flags
-    #define FLAGS_VAL , flags
-#else
-    #define FLAGS_ARG
-    #define FLAGS_VAL
-#endif
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
-# define vzm_lookup_one_len_unlocked(name, dentry, len) lookup_one_unlocked(&nop_mnt_idmap, &(struct qstr)QSTR_INIT((name), (len)), dentry)
-#else
-# define vzm_lookup_one_len_unlocked lookup_one_len_unlocked
-#endif
-
-#ifndef for_each_alias
-#define for_each_alias(dentry, inode) \
-    hlist_for_each_entry(dentry, &(inode)->i_dentry, d_u.d_alias)
-#endif
-
-#ifndef DCACHE_DONTCACHE
-# define DCACHE_DONTCACHE 0
-#endif
-
-static inline void vzm_sync_inode_times(struct inode *v_inode, struct inode *r_inode)
-{
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
-    v_inode->i_atime_sec = r_inode->i_atime_sec;
-    v_inode->i_atime_nsec = r_inode->i_atime_nsec;
-    v_inode->i_mtime_sec = r_inode->i_mtime_sec;
-    v_inode->i_mtime_nsec = r_inode->i_mtime_nsec;
-    v_inode->i_ctime_sec = r_inode->i_ctime_sec;
-    v_inode->i_ctime_nsec = r_inode->i_ctime_nsec;
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
-    v_inode->i_atime = r_inode->i_atime;
-    v_inode->i_mtime = r_inode->i_mtime;
-    inode_set_ctime_to_ts(v_inode, inode_get_ctime(r_inode));
-#else
-    v_inode->i_atime = r_inode->i_atime;
-    v_inode->i_mtime = r_inode->i_mtime;
-    v_inode->i_ctime = r_inode->i_ctime;
-#endif
-}
-
-static inline int vzm_call_iterate(struct file *file, struct dir_context *ctx, const struct file_operations *fop)
-{
-    if (!fop)
-        return -ENOTDIR;
-    if (fop->iterate_shared)
-        return fop->iterate_shared(file, ctx);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
-    else if (fop->iterate)
-        return fop->iterate(file, ctx);
-#endif
-    return -ENOTDIR;
-}
+#include "vzm_compat.h"
 
 static inline struct dentry *vzm_hash_and_lookup(struct dentry *dir, struct qstr *n)
 {
@@ -512,18 +340,6 @@ static inline const struct dentry_operations *vzm_get_orig_dops(struct vzm_dir_o
         return NULL;
     dops = smp_load_acquire(&iop->orig_dops);
     return (dops == VZM_DOP_INITIALIZING) ? NULL : dops;
-}
-
-static inline int vzm_call_orig_revalidate(const struct dentry_operations *dops, struct inode *parent_inode,
-                                           const struct qstr *name, struct dentry *dentry, unsigned int flags)
-{
-    if (!dops || !dops->d_revalidate)
-        return 1;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
-    return dops->d_revalidate(parent_inode, name, dentry, flags);
-#else
-    return dops->d_revalidate(dentry, flags);
-#endif
 }
 
 static inline bool vzm_inode_is_virtual(struct inode *inode)
@@ -592,12 +408,5 @@ static inline int vzm_drop_dentry(struct dentry *dentry, unsigned int flags, boo
     d_drop(dentry);
     return weak ? -ESTALE : 0;
 }
-
-static __always_inline void __vzm_rcu_unlock(int *g)
-{
-    (void)g;
-    rcu_read_unlock();
-}
-#define rcu_guard() rcu_read_lock(); int __attribute__((cleanup(__vzm_rcu_unlock), unused)) __UNIQUE_ID(rcug)
 
 #endif /* _LINUX_VOIDZMOUNT_H */

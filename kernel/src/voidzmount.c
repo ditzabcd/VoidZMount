@@ -6,6 +6,8 @@
 #include <linux/cred.h>
 #include <linux/xattr.h>
 #include <linux/module.h>
+#include <linux/string.h>
+#include <linux/kstrtox.h>
 
 /*** Helpers ***/
 
@@ -1126,7 +1128,7 @@ struct vzm_xattr_proxy {
 };
 
 static int vzm_xattr_get(const struct xattr_handler *handler, struct dentry *dentry,
-                       struct inode *inode, const char *name, void *buffer, size_t size FLAGS_ARG)
+                       struct inode *inode, const char *name, void *buffer, size_t size)
 {
     struct vzm_xattr_proxy *proxy = container_of(handler, struct vzm_xattr_proxy, fake);
     if (vzm_inode_is_virtual(inode)) {
@@ -1135,9 +1137,9 @@ static int vzm_xattr_get(const struct xattr_handler *handler, struct dentry *den
 
         if (unlikely(!info || !info->r_path.dentry || !(r_inode = d_inode(info->r_path.dentry))))
             return -ENODATA;
-        return __vfs_getxattr(info->r_path.dentry, r_inode, xattr_full_name(handler, name), buffer, size FLAGS_VAL);
+        return __vfs_getxattr(info->r_path.dentry, r_inode, xattr_full_name(handler, name), buffer, size);
     }
-    return proxy->orig->get(proxy->orig, dentry, inode, name, buffer, size FLAGS_VAL);
+    return proxy->orig->get(proxy->orig, dentry, inode, name, buffer, size);
 }
 
 #ifdef VZM_HAS_XATTR__GET
@@ -2458,263 +2460,241 @@ static void vzm_clear_state(int clear_flags)
     mutex_unlock(&vzm_mutex);
 }
 
-/*** Payload Communication API ***/
+/*** Static Configuration ***/
 
-#define VZM_LIST_SKIP_BITS 20
-#define VZM_LIST_IDX_MASK  ((1U << VZM_LIST_SKIP_BITS) - 1U)
+#define VZM_CONFIG_MAX    (64 * 1024)
+#define VZM_CONFIG_TOKENS 8
 
-static int vzm_process_payload(unsigned long user_addr)
+static char *vzm_config_path = "/data/adb/voidzmount/config/rules.conf";
+module_param_named(config, vzm_config_path, charp, 0400);
+MODULE_PARM_DESC(config, "Rules file read once during module initialization");
+
+static int vzm_parse_uid_range(char *s, unsigned int *start, unsigned int *end,
+                               unsigned int *deny_start, unsigned int *deny_end)
 {
-    struct vzm_payload *payload;
-    struct page *page;
-    unsigned long pg_off = offset_in_page(user_addr);
-    char *buf_ptr, *buf_end;
+    unsigned int ds = 0, de = 0;
+    char *bang = strchr(s, '!');
+    char *dash;
 
-    BUILD_BUG_ON(VZM_LEAF_HT_BITS + VZM_LIST_SKIP_BITS > 32);
-
-    if (pg_off + sizeof(*payload) > PAGE_SIZE || get_user_pages_fast(user_addr, 1, FOLL_WRITE, &page) != 1)
-        return -EFAULT;
-
-    if ((payload = (void *)((char *)kmap(page) + pg_off))->magic != VZM_MAGIC_SIG) {
-        kunmap(page);
-        put_page(page);
-        return -EFAULT;
+    if (bang) {
+        *bang++ = '\0';
+        dash = strchr(bang, '-');
+        if (dash) {
+            *dash++ = '\0';
+            if (kstrtouint(bang, 10, &ds) || kstrtouint(dash, 10, &de))
+                return -EINVAL;
+        } else {
+            if (kstrtouint(bang, 10, &ds))
+                return -EINVAL;
+            de = ds;
+        }
+        if (!ds || ds > de)
+            return -EINVAL;
     }
 
-    payload->status = 0;
-
-    switch (payload->cmd) {
-    case VZM_CMD_GET_VERSION:
-        memcpy(payload->buffer, VOIDZMOUNT_VERSION, (payload->data_size = strlen(VOIDZMOUNT_VERSION)));
-        break;
-
-    case VZM_CMD_ADD_RULE: {
-        unsigned int data_size = payload->data_size, offset = payload->arg1;
-        if (data_size > sizeof(payload->buffer) || offset > data_size) {
-            payload->status = -EINVAL;
-            break;
-        }
-        buf_ptr = payload->buffer + offset;
-        buf_end = payload->buffer + data_size;
-        mutex_lock(&vzm_mutex);
-        while (buf_ptr < buf_end) {
-            struct vzm_rule_hdr h;
-            int err;
-            if ((size_t)(buf_end - buf_ptr) < sizeof(h)) {
-                if (!payload->status)
-                    payload->status = -EINVAL;
-                break;
-            }
-            h = *(struct vzm_rule_hdr *)buf_ptr;
-            if (unlikely(!h.v_len || h.v_len >= PATH_MAX || h.r_len >= PATH_MAX) ||
-                h.v_len + h.r_len > (size_t)(buf_end - buf_ptr) - sizeof(h)) {
-                if (!payload->status)
-                    payload->status = -EINVAL;
-                break;
-            }
-            buf_ptr += sizeof(h);
-            err = vzm_add_rule_locked(buf_ptr, buf_ptr + h.v_len, h.v_len, h.r_len, h.flags, h.uid, h.uid_end, h.deny_start, h.deny_end);
-            if (!payload->status)
-                payload->status = err;
-            buf_ptr += (size_t)(h.v_len + h.r_len);
-        }
-        mutex_unlock(&vzm_mutex);
-        payload->arg1 = buf_ptr - payload->buffer;
-        break;
+    if (!strcmp(s, "global") || !strcmp(s, "all") || !strcmp(s, "*")) {
+        *start = *end = 0;
+        return bang ? -EINVAL : 0;
     }
 
-    case VZM_CMD_DEL_RULE: {
-        unsigned int data_size = payload->data_size, offset = payload->arg1;
-        if (data_size > sizeof(payload->buffer) || offset > data_size) {
-            payload->status = -EINVAL;
-            break;
-        }
-        buf_ptr = payload->buffer + offset;
-        buf_end = payload->buffer + data_size;
-        mutex_lock(&vzm_mutex);
-        while (buf_ptr < buf_end) {
-            struct vzm_del_hdr h;
-            int err;
-            if ((size_t)(buf_end - buf_ptr) < sizeof(h)) {
-                payload->status = -EINVAL;
-                break;
-            }
-            h = *(struct vzm_del_hdr *)buf_ptr;
-            if (!h.v_len || h.v_len > (size_t)(buf_end - buf_ptr) - sizeof(h)) {
-                payload->status = -EINVAL;
-                break;
-            }
-            buf_ptr += sizeof(h);
-            err = vzm_del_rule_locked(buf_ptr, h.v_len, h.uid, h.uid_end, h.deny_start, h.deny_end);
-            if (!payload->status)
-                payload->status = err;
-            buf_ptr += h.v_len;
-        }
-        mutex_unlock(&vzm_mutex);
-        payload->arg1 = buf_ptr - payload->buffer;
-        break;
+    dash = strchr(s, '-');
+    if (dash) {
+        *dash++ = '\0';
+        if (kstrtouint(s, 10, start) || kstrtouint(dash, 10, end))
+            return -EINVAL;
+    } else {
+        if (kstrtouint(s, 10, start))
+            return -EINVAL;
+        *end = *start;
     }
-
-    case VZM_CMD_ADD_UID:
-        mutex_lock(&vzm_mutex);
-        payload->status = vzm_uid_add(payload->target_uid);
-        mutex_unlock(&vzm_mutex);
-        break;
-
-    case VZM_CMD_DEL_UID:
-        mutex_lock(&vzm_mutex);
-        payload->status = vzm_uid_del(payload->target_uid);
-        mutex_unlock(&vzm_mutex);
-        break;
-
-    case VZM_CMD_BLOCK_ISOLATED_UIDS:
-        WRITE_ONCE(vzm_block_isolated_uids, payload->arg1 != 0);
-        break;
-
-    case VZM_CMD_GET_ISOLATED_STATE:
-        payload->buffer[0] = READ_ONCE(vzm_block_isolated_uids) ? '1' : '0';
-        payload->buffer[1] = '\n';
-        payload->data_size = 2;
-        break;
-
-    case VZM_CMD_CLEAR_ALL:
-    case VZM_CMD_CLEAR_UIDS:
-    case VZM_CMD_CLEAR_RULES:
-        vzm_clear_state((payload->cmd == VZM_CMD_CLEAR_ALL)  ? (VZM_CLEAR_UIDS | VZM_CLEAR_RULES) :
-                        (payload->cmd == VZM_CMD_CLEAR_UIDS) ? VZM_CLEAR_UIDS : VZM_CLEAR_RULES);
-        break;
-
-    case VZM_CMD_GET_LIST: {
-        u32 start_bkt = payload->arg1 >> VZM_LIST_SKIP_BITS, skip = payload->arg1 & VZM_LIST_IDX_MASK;
-        u32 bkt, bkt_idx = 0, next_arg = ~0U;
-        if (start_bkt >= HASH_SIZE(vzm_leaves_ht)) {
-            payload->data_size = 0;
-            payload->arg1 = ~0U;
-            break;
-        }
-        buf_ptr = payload->buffer;
-        buf_end = payload->buffer + sizeof(payload->buffer);
-
-        mutex_lock(&vzm_mutex);
-        for (bkt = start_bkt; bkt < HASH_SIZE(vzm_leaves_ht); bkt++) {
-            struct vzm_leaf *leaf;
-            bkt_idx = 0;
-            hlist_for_each_entry(leaf, &vzm_leaves_ht[bkt], ht_node) {
-                struct vzm_rule_array *rules = rcu_dereference_protected(leaf->rules, lockdep_is_held(&vzm_mutex));
-                if (!rules)
-                    continue;
-                for (int i = 0; i < rules->count; i++, bkt_idx++) {
-                    struct vzm_rule *r = &rules->rules[i];
-                    char *p = NULL;
-                    int r_len_str = 0;
-                    if (bkt == start_bkt && bkt_idx < skip)
-                        continue;
-
-                    size_t head_len = sizeof(struct vzm_rule_hdr) + leaf->v_len;
-                    if (head_len > (size_t)(buf_end - buf_ptr))
-                        goto list_full;
-                    if (r->r_path.dentry) {
-                        p = d_path(&r->r_path, buf_ptr + head_len, buf_end - (buf_ptr + head_len));
-                        if (IS_ERR(p)) {
-                            if (PTR_ERR(p) == -ENAMETOOLONG)
-                                goto list_full;
-                            payload->status = PTR_ERR(p);
-                            goto list_done;
-                        }
-                        r_len_str = strnlen(p, buf_end - p);
-                    }
-
-                    if (head_len + r_len_str > (size_t)(buf_end - buf_ptr))
-                        goto list_full;
-                    if (p && p != buf_ptr + head_len)
-                        memmove(buf_ptr + head_len, p, r_len_str);
-                    *(struct vzm_rule_hdr *)buf_ptr = (struct vzm_rule_hdr){
-                        .flags = r->flags,
-                        .v_len = leaf->v_len,
-                        .r_len = r_len_str,
-                        .uid = r->target_uid,
-                        .uid_end = r->uid_end,
-                        .deny_start = r->deny_start,
-                        .deny_end = r->deny_end
-                    };
-                    buf_ptr += sizeof(struct vzm_rule_hdr);
-                    memcpy(buf_ptr, leaf->paths, leaf->v_len);
-                    buf_ptr += leaf->v_len + r_len_str;
-                }
-            }
-        }
-        goto list_done;
-list_full:
-        if (buf_ptr == payload->buffer)
-            payload->status = -ENAMETOOLONG;
-        next_arg = (bkt << VZM_LIST_SKIP_BITS) | (bkt_idx & VZM_LIST_IDX_MASK);
-list_done:
-        mutex_unlock(&vzm_mutex);
-        payload->data_size = buf_ptr - payload->buffer;
-        payload->arg1 = next_arg;
-        break;
-    }
-
-    case VZM_CMD_GET_UIDS: {
-        u32 *out = (u32 *)payload->buffer;
-        u32 start_idx = payload->arg1;
-        struct vzm_uid_array *arr;
-        int count = 0;
-
-        rcu_guard();
-        if ((arr = rcu_dereference(vzm_uids))) {
-            while (start_idx < arr->count && count < (sizeof(payload->buffer) / sizeof(*out)))
-                out[count++] = arr->uids[start_idx++];
-        }
-        payload->data_size = count * sizeof(*out);
-        payload->arg1 = arr && start_idx < arr->count ? start_idx : ~0U;
-        break;
-    }
-    }
-
-    kunmap(page);
-    set_page_dirty_lock(page);
-    put_page(page);
+    if (*start > *end)
+        return -EINVAL;
+    if (bang && (ds < *start || de > *end))
+        return -EINVAL;
+    *deny_start = ds;
+    *deny_end = de;
     return 0;
 }
 
-static int vzm_key_preparse(struct key_preparsed_payload *prep)
+static int vzm_apply_config_line(char **tok, int nt)
 {
-    unsigned long user_addr = 0;
-    if (!capable(CAP_SYS_ADMIN))
-        return -EPERM;
-    if (prep->datalen == 8)
-        user_addr = *(u64 *)prep->data;
-    else if (prep->datalen == 4)
-        user_addr = *(u32 *)prep->data;
-    else
+    unsigned int uid = 0, uid_end = 0, deny_start = 0, deny_end = 0;
+    size_t v_len, r_len;
+
+    if (nt == 2 && !strcmp(tok[0], "block_isolated")) {
+        unsigned int on;
+        if (kstrtouint(tok[1], 10, &on) || on > 1)
+            return -EINVAL;
+        WRITE_ONCE(vzm_block_isolated_uids, on);
+        return 0;
+    }
+
+    if (nt == 2 && !strcmp(tok[0], "uid")) {
+        int err;
+        if (kstrtouint(tok[1], 10, &uid))
+            return -EINVAL;
+        err = vzm_uid_add(uid);
+        return err == -EEXIST ? 0 : err;
+    }
+
+    if (nt < 3)
         return -EINVAL;
-    if (user_addr)
-        vzm_process_payload(user_addr);
-    return -ECANCELED;
+    if (vzm_parse_uid_range(tok[1], &uid, &uid_end, &deny_start, &deny_end))
+        return -EINVAL;
+    v_len = strlen(tok[2]);
+    if (!v_len || v_len >= PATH_MAX)
+        return -EINVAL;
+
+    if (!strcmp(tok[0], "redirect")) {
+        u32 flags = 0;
+        if ((nt != 4 && nt != 5) || (nt == 5 && strcmp(tok[4], "opaque")))
+            return -EINVAL;
+        if (nt == 5)
+            flags |= VZM_FLAG_OPAQUE;
+        r_len = strlen(tok[3]);
+        if (!r_len || r_len >= PATH_MAX)
+            return -EINVAL;
+        return vzm_add_rule_locked(tok[2], tok[3], (u16)v_len, (u16)r_len, flags,
+                                   uid, uid_end, deny_start, deny_end);
+    }
+    if (nt == 3 && !strcmp(tok[0], "whiteout"))
+        return vzm_add_rule_locked(tok[2], NULL, (u16)v_len, 0, VZM_FLAG_WHITEOUT,
+                                   uid, uid_end, deny_start, deny_end);
+    if (nt == 3 && !strcmp(tok[0], "virtual-dir"))
+        return vzm_add_rule_locked(tok[2], NULL, (u16)v_len, 0, VZM_FLAG_VIRTUAL_DIR,
+                                   uid, uid_end, deny_start, deny_end);
+    return -EINVAL;
 }
 
-static int dummy_key_instantiate(struct key *key, struct key_preparsed_payload *prep) { return -EINVAL; }
-static void dummy_key_free_preparse(struct key_preparsed_payload *prep) { }
+static int vzm_apply_config(char *buf)
+{
+    char *line = buf;
+    int line_no = 0;
 
-static struct key_type vzm_key_type = {
-    .name = "voidzmount",
-    .preparse = vzm_key_preparse,
-    .free_preparse = dummy_key_free_preparse,
-    .instantiate = dummy_key_instantiate,
-};
+    mutex_lock(&vzm_mutex);
+    while (line && *line) {
+        char *tok[VZM_CONFIG_TOKENS], *p, *nl, *hash;
+        int nt = 0, err;
+
+        line_no++;
+        nl = strchr(line, '\n');
+        if (nl)
+            *nl = '\0';
+        /* '#' starts a comment only at line start or after whitespace. */
+        for (hash = line; *hash; hash++) {
+            if (*hash == '#' &&
+                (hash == line || hash[-1] == ' ' || hash[-1] == '\t' || hash[-1] == '\r')) {
+                *hash = '\0';
+                break;
+            }
+        }
+        p = line;
+        while (*p && nt < VZM_CONFIG_TOKENS) {
+            while (*p == ' ' || *p == '\t' || *p == '\r')
+                p++;
+            if (!*p)
+                break;
+            tok[nt++] = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\r')
+                p++;
+            if (*p)
+                *p++ = '\0';
+        }
+        while (*p == ' ' || *p == '\t' || *p == '\r')
+            p++;
+        err = *p ? -EINVAL : (nt ? vzm_apply_config_line(tok, nt) : 0);
+        if (err) {
+            pr_err("voidzmount: %s:%d: invalid configuration (%d)\n",
+                   vzm_config_path, line_no, err);
+            mutex_unlock(&vzm_mutex);
+            return err;
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    mutex_unlock(&vzm_mutex);
+    return 0;
+}
+
+static int vzm_read_config(const char *path, char **out)
+{
+    struct file *f;
+    loff_t pos = 0;
+    ssize_t n;
+    char *buf;
+
+    *out = NULL;
+    if (!path || !*path)
+        return -EINVAL;
+    f = filp_open(path, O_RDONLY, 0);
+    if (IS_ERR(f))
+        return PTR_ERR(f);
+    if (!S_ISREG(file_inode(f)->i_mode)) {
+        fput(f);
+        return -EINVAL;
+    }
+    if (i_size_read(file_inode(f)) > VZM_CONFIG_MAX) {
+        fput(f);
+        return -EFBIG;
+    }
+    buf = kmalloc(VZM_CONFIG_MAX + 1, GFP_KERNEL);
+    if (!buf) {
+        fput(f);
+        return -ENOMEM;
+    }
+    for (n = 0; n < VZM_CONFIG_MAX; ) {
+        ssize_t r = kernel_read(f, buf + n, VZM_CONFIG_MAX - n, &pos);
+
+        if (r < 0) {
+            fput(f);
+            kfree(buf);
+            return r;
+        }
+        if (r == 0)
+            break;
+        n += r;
+    }
+    fput(f);
+    buf[n] = '\0';
+    *out = buf;
+    return 0;
+}
+
+static void vzm_teardown(void)
+{
+    vzm_clear_state(VZM_CLEAR_UIDS | VZM_CLEAR_RULES | VZM_CLEAR_EXIT);
+    flush_work(&vzm_reclaim_work);
+    rcu_barrier();
+}
 
 static int __init voidzmount_init(void)
 {
-    return register_key_type(&vzm_key_type);
+    char *buf = NULL;
+    int err;
+
+    err = vzm_read_config(vzm_config_path, &buf);
+    if (err == -ENOENT) {
+        pr_info("voidzmount: no configuration at %s, starting empty\n", vzm_config_path);
+        return 0;
+    }
+    if (err) {
+        pr_err("voidzmount: cannot read %s (%d)\n", vzm_config_path, err);
+        return err;
+    }
+
+    err = vzm_apply_config(buf);
+    kfree(buf);
+    if (err) {
+        vzm_teardown();
+        return err;
+    }
+
+    pr_info("voidzmount: configuration applied\n");
+    return 0;
 }
 
 static void __exit voidzmount_exit(void)
 {
-    unregister_key_type(&vzm_key_type);
-    vzm_clear_state(VZM_CLEAR_UIDS | VZM_CLEAR_RULES | VZM_CLEAR_EXIT);
-    flush_work(&vzm_reclaim_work);
-    rcu_barrier();
+    vzm_teardown();
 }
 
 MODULE_LICENSE("GPL");

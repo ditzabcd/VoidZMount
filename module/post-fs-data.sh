@@ -2,16 +2,12 @@
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 
-[ -d "$VZM_DATA" ] || mkdir -p "$VZM_DATA"
+[ -f "$VZM_DATA/disable" ] && exit 0
 
-if [ -f "$VZM_DATA/disable" ]; then
-    exit 0
-fi
+ensure_config
 
-bootloop_check || exit 1
-
-if ! ensure_lkm_loaded; then
-    disable_module "Kernel VFS driver missing"
+if ! load_ko "$MODDIR/lkm/voidzmount.ko"; then
+    set_prop_desc "[Kernel VFS driver missing] $BASE_DESC"
     exit 1
 fi
 
