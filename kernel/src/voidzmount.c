@@ -94,6 +94,7 @@ struct vz_sb {
 	int xattr_count;
 	const struct export_operations *real_export;
 	struct export_operations export;
+	bool kernfs;
 	bool sop_hooked;
 	bool export_hooked;
 	bool xattr_hooked;
