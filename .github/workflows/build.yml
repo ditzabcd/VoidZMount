@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
   actions: read
 
 env:
@@ -30,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-name: ${{ steps.pack.outputs.artifact-name }}
+      release-tag: ${{ steps.release.outputs.tag }}
+      is-bump: ${{ steps.release.outputs.is-bump }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
@@ -111,6 +113,26 @@ jobs:
             echo "ARTIFACT_NAME=${NAME}-${BASE_VERSION}-release-${SHORT_HASH}-${COMMIT_COUNT}" >> "$GITHUB_ENV"
           fi
 
+      - name: Determine release tag
+        id: release
+        run: |
+          set -euo pipefail
+          SHORT_HASH=$(git rev-parse --short HEAD)
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          TAG=""
+          IS_BUMP=false
+          if [ "${{ github.ref }}" = "refs/heads/master" ] && [ "${{ github.event_name }}" = "push" ]; then
+            MSG=$(git log -1 --format=%s | tr -d '\r')
+            if [[ "$MSG" =~ ^voidzmount:\ bump\ the\ version\ from\ v[0-9.]+\ to\ (v[0-9.]+)$ ]]; then
+              TAG="${BASH_REMATCH[1]}"
+              IS_BUMP=true
+            else
+              TAG="build-${COMMIT_COUNT}-${SHORT_HASH}"
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "is-bump=$IS_BUMP" >> "$GITHUB_OUTPUT"
+
       - name: Pack prepared module
         id: pack
         run: |
@@ -128,6 +150,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-url: ${{ steps.upload.outputs.artifact-url }}
+      release-url: ${{ steps.publish.outputs.url }}
     steps:
       - name: Download prepared module
         uses: actions/download-artifact@v8
@@ -185,8 +208,51 @@ jobs:
           fi
           echo "Package OK: $KO_COUNT arm64 LKM(s), module.prop at ZIP root"
 
+      - name: Create release archive
+        id: archive
+        if: needs.prepare-module.outputs.release-tag != ''
+        run: |
+          set -euo pipefail
+          MODULE_DIR="$RUNNER_TEMP/voidzmount-module-${{ github.run_id }}-${{ github.run_attempt }}"
+          ZIP_NAME="${{ needs.prepare-module.outputs.artifact-name }}.zip"
+          (cd "$MODULE_DIR" && zip -qr9 "$RUNNER_TEMP/$ZIP_NAME" .)
+          if ! unzip -l "$RUNNER_TEMP/$ZIP_NAME" | grep -qE ' module\.prop$'; then
+            echo "ERROR: generated ZIP does not contain module.prop at root" >&2
+            exit 1
+          fi
+          echo "zip-path=$RUNNER_TEMP/$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "zip-name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          ls -lh "$RUNNER_TEMP/$ZIP_NAME"
+
+      - name: Compose release notes
+        if: needs.prepare-module.outputs.release-tag != ''
+        run: |
+          set -euo pipefail
+          MODULE_DIR="$RUNNER_TEMP/voidzmount-module-${{ github.run_id }}-${{ github.run_attempt }}"
+          {
+            cat "$MODULE_DIR/CHANGELOG.md"
+            echo
+            echo "---"
+            echo
+            cat "$MODULE_DIR/SOURCE.txt"
+          } > "$RUNNER_TEMP/release-notes.md"
+
+      - name: Publish GitHub release
+        id: publish
+        if: needs.prepare-module.outputs.release-tag != ''
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare-module.outputs.release-tag }}
+          name: VoidZMount ${{ needs.prepare-module.outputs.release-tag }}
+          body_path: ${{ runner.temp }}/release-notes.md
+          files: ${{ steps.archive.outputs.zip-path }}
+          draft: false
+          prerelease: ${{ needs.prepare-module.outputs.is-bump != 'true' }}
+          make_latest: ${{ needs.prepare-module.outputs.is-bump == 'true' }}
+
       - name: Upload artifact
         id: upload
+        if: needs.prepare-module.outputs.release-tag == ''
         uses: actions/upload-artifact@v7
         with:
           name: ${{ needs.prepare-module.outputs.artifact-name }}
@@ -219,5 +285,7 @@ jobs:
           SHA: ${{ github.sha }}
           ARTIFACT: ${{ needs.prepare-module.outputs.artifact-name }}
           ARTIFACT_URL: ${{ needs.package.outputs.artifact-url }}
+          RELEASE_TAG: ${{ needs.prepare-module.outputs.release-tag }}
+          RELEASE_URL: ${{ needs.package.outputs.release-url }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 .github/scripts/notify.py

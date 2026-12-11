@@ -1,4 +1,4 @@
-"""Send CI status, artifact link and generated commit notes to Telegram."""
+"""Send CI status, GitHub release/artifact link and generated notes to Telegram."""
 import json
 import os
 from pathlib import Path
@@ -12,9 +12,14 @@ def message(env, notes):
              f"Branch: {env['BRANCH'][:100]}", f"Commit: {env['SHA'][:7]}",
              f"Build: {env['RUN_URL']}"]
     if status == "SUCCESS":
-        lines += [f"Artifact: {env.get('ARTIFACT', '')[:200]}",
-                  f"Download: {env.get('ARTIFACT_URL') or env['RUN_URL']}",
-                  "", "Changelog:"]
+        release = env.get("RELEASE_URL")
+        if release:
+            lines += [f"Release: {env.get('RELEASE_TAG', '')[:100]}",
+                      f"Download: {release}", "", "Changelog:"]
+        else:
+            lines += [f"Artifact: {env.get('ARTIFACT', '')[:200]}",
+                      f"Download: {env.get('ARTIFACT_URL') or env['RUN_URL']}",
+                      "", "Changelog:"]
         commits = notes.get("commits", [])
         if not commits:
             lines.append("No new commits.")

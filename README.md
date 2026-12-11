@@ -144,17 +144,19 @@ are rejected at compile time. The xattr ABI is selected by probing the actual
 - In-tree: run `kernel/setup.sh --local <repo>/kernel/src` from a kernel tree
   and enable `CONFIG_VOIDZMOUNT`.
 
-Successful builds send Telegram the GitHub artifact download link and commit
-changelog since the previous successful build on the same branch. GitHub
-artifact downloads require a GitHub login and expire with artifact retention.
-The complete generated changelog is included in the ZIP. Version releases use
-GitHub's automatic release notes; no manual `CHANGELOG.md` is required.
+Successful `master` builds publish a public GitHub Release. Telegram sends the
+release download link and the commit changelog since the previous successful
+build on the same branch. Version-bump commits become stable releases; other
+master builds are published as `build-<count>-<hash>` prereleases. Development
+and manual builds stay workflow artifacts, whose downloads require a GitHub
+login and expire with artifact retention. The generated changelog is included
+in the ZIP and in the release notes.
 
 ---
 
 ## Installation
 
-1. Download a release ZIP or CI artifact.
+1. Download the latest GitHub release ZIP.
 2. Flash it in KernelSU Manager or APatch Manager.
 3. Edit `/data/adb/voidzmount/config/rules.conf`, then reboot.
 
