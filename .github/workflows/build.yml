@@ -62,9 +62,10 @@ jobs:
         run: |
           set -euo pipefail
           cd userspace/src
-          zig cc -target aarch64-linux -Oz -Xclang -Oz -mcmodel=tiny -static -ffreestanding -flto -fno-ident -fno-unwind-tables \
+          # Zig 0.13's LLD cannot link tiny-model R_AARCH64_GOT_LD_PREL19 (309).
+          zig cc -target aarch64-linux -Oz -Xclang -Oz -mcmodel=small -static -ffreestanding -flto -fno-ident -fno-unwind-tables \
             -fno-asynchronous-unwind-tables -Wl,--gc-sections,-z,norelro -mllvm -enable-machine-outliner=always nm.c -o ../../module/bin/nm-arm64
-          zig cc -target arm-linux -Oz -Xclang -Oz -static -ffreestanding -flto -ffunction-sections -fdata-sections \
+          zig cc -target arm-linux-musleabi -Oz -Xclang -Oz -static -ffreestanding -flto -ffunction-sections -fdata-sections \
             -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -Wl,--gc-sections,-z,norelro nm.c -o ../../module/bin/nm-arm
           "$GITHUB_WORKSPACE/sstrip" -z ../../module/bin/nm-*
           file ../../module/bin/nm-*
