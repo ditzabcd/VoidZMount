@@ -58,6 +58,17 @@ jobs:
           ./sstrip -z lkmloader_src/lkmloader-*
           mv lkmloader_src/lkmloader-* module/bin/
 
+      - name: Compile userspace rule helper
+        run: |
+          set -euo pipefail
+          cd userspace/src
+          zig cc -target aarch64-linux -Oz -Xclang -Oz -mcmodel=tiny -static -ffreestanding -flto -fno-ident -fno-unwind-tables \
+            -fno-asynchronous-unwind-tables -Wl,--gc-sections,-z,norelro -mllvm -enable-machine-outliner=always nm.c -o ../../module/bin/nm-arm64
+          zig cc -target arm-linux -Oz -Xclang -Oz -static -ffreestanding -flto -ffunction-sections -fdata-sections \
+            -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -Wl,--gc-sections,-z,norelro nm.c -o ../../module/bin/nm-arm
+          "$GITHUB_WORKSPACE/sstrip" -z ../../module/bin/nm-*
+          file ../../module/bin/nm-*
+
       - name: Set version metadata
         run: |
           SHORT_HASH=$(git rev-parse --short HEAD)
@@ -108,6 +119,43 @@ jobs:
           pattern: voidzmount-*
           path: ${{ runner.temp }}/voidzmount-module-${{ github.run_id }}-${{ github.run_attempt }}/lkm
           merge-multiple: true
+
+      - name: Validate flashable module layout
+        run: |
+          set -euo pipefail
+          MODULE_DIR="$RUNNER_TEMP/voidzmount-module-${{ github.run_id }}-${{ github.run_attempt }}"
+          for f in module.prop customize.sh post-fs-data.sh metamount.sh metainstall.sh boot-completed.sh common.sh uninstall.sh config/rules.conf bin/nm-arm64 bin/lkmloader-aarch64; do
+            if [ ! -f "$MODULE_DIR/$f" ]; then
+              echo "ERROR: missing $f" >&2
+              exit 1
+            fi
+          done
+          grep -qx 'id=voidzmount' "$MODULE_DIR/module.prop" || {
+            echo "ERROR: module.prop id mismatch" >&2
+            exit 1
+          }
+          grep -qx 'metamodule=true' "$MODULE_DIR/module.prop" || {
+            echo "ERROR: module.prop is not a metamodule" >&2
+            exit 1
+          }
+          file "$MODULE_DIR/bin/nm-arm64" | grep -q 'aarch64' || {
+            echo "ERROR: rule helper is not arm64" >&2
+            exit 1
+          }
+          KO_COUNT=0
+          for ko in "$MODULE_DIR"/lkm/*.ko; do
+            [ -f "$ko" ] || continue
+            KO_COUNT=$((KO_COUNT + 1))
+            if ! file "$ko" | grep -q 'aarch64'; then
+              echo "ERROR: $(basename "$ko") is not an arm64 module" >&2
+              exit 1
+            fi
+          done
+          if [ "$KO_COUNT" -eq 0 ]; then
+            echo "ERROR: no LKM in package" >&2
+            exit 1
+          fi
+          echo "Package OK: $KO_COUNT arm64 LKM(s), module.prop at ZIP root"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

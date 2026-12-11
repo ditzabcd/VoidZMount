@@ -13,19 +13,25 @@ bind mounts, or mount namespaces.
 
 ## Architecture
 
-VoidZMount runs entirely in kernel space and is configured statically.
+VoidZMount is a KernelSU metamodule built on the NoMount VFS engine. It runs
+entirely in kernel space, except for a one-shot boot helper that injects the
+installed modules.
 
-1. **Static configuration.** Rules are read once from
-   `/data/adb/voidzmount/config/rules.conf` during driver initialization. There
-   is no daemon, polling loop, runtime control interface, or userspace CLI.
-2. **VFS hooking.** For each filesystem that backs a rule, VoidZMount replaces
+1. **Kernel module.** The LKM is loaded during `post-fs-data` by the matching
+   KMI driver. It registers a rule endpoint and applies the optional static
+   rules from `/data/adb/voidzmount/config/rules.conf`.
+2. **Metamodule injection.** `metamount.sh` runs after `post-fs-data`. It scans
+   `/data/adb/modules`, skips disabled/removed/`skip_mount` modules, and asks
+   `bin/nm` to translate each module tree into VFS redirect rules (including
+   `.replace`/`.remove` and symlink semantics). No filesystem is mounted.
+3. **VFS hooking.** For each filesystem that backs a rule, VoidZMount replaces
    the relevant superblock, inode, file, dentry, and xattr operations with
-   proxying implementations. No filesystem is mounted.
-3. **Virtual inodes.** Virtual paths are indexed in a kernel hash table and
-   represented by virtual inodes (`iget5_locked` plus `struct vzm_inode_info`).
+   proxying implementations.
+4. **Virtual inodes.** Virtual paths are indexed in a kernel hash table and
+   represented by virtual inodes (`iget5_locked` plus `struct nm_inode_info`).
    Lookups, readdir, open, read, write, mmap, and xattr operations are forwarded
    to the backing object.
-4. **RCU and UID matching.** Rule lookups are lock-free under RCU. A bloom
+5. **RCU and UID matching.** Rule lookups are lock-free under RCU. A bloom
    filter rejects non-matching UIDs before the sorted UID table is scanned.
 
 ### How redirection works
@@ -85,14 +91,10 @@ insmod voidzmount.ko config=/path/to/rules.conf
 
 ### Applying changes
 
-Configuration is static by design. Edit the file, then reload the driver:
-
-```sh
-rmmod voidzmount
-insmod /data/adb/modules/voidzmount/lkm/voidzmount.ko
-```
-
-`post-fs-data.sh` reloads the driver on every boot.
+The driver and module injection run at boot. Edit `rules.conf`, install or
+remove modules, then reboot; there is no daemon, polling loop, or runtime
+reload. `post-fs-data.sh` loads the driver and `metamount.sh` performs module
+injection; `boot-completed.sh` clears the bootloop guard.
 
 ---
 
@@ -103,14 +105,20 @@ insmod /data/adb/modules/voidzmount/lkm/voidzmount.ko
 - Global, per-UID, UID-range, and deny-list-subset rules.
 - Optional blocking of isolated app UIDs (`90000-99999`).
 - Static, atomic configuration with no runtime daemon.
-- KernelSU metamodule packaging with hot-install support, plus APatch support.
+- KernelSU metamodule packaging with boot-time module injection; APatch via an
+  unverified boot adapter.
 - Buildable as a GKI loadable module or in-tree with `CONFIG_VOIDZMOUNT=y`.
+  In-tree builds run before `/data` is mounted and therefore start with an
+  empty ruleset; use the loadable module for rule-based redirection.
 
 ---
 
 ## Requirements
 
-- **Root manager:** KernelSU with metamodule support, or APatch.
+- **Root manager:** KernelSU (as the active metamodule) or APatch.
+  KernelSU allows only one metamodule: remove another metamodule such as
+  `meta-overlayfs` before installing VoidZMount, because VoidZMount itself
+  injects module trees through VFS redirection.
 - **Kernel:** Android GKI `arm64` (armv8-a), Linux 5.10, 5.15, 6.1, 6.6,
   6.12, or 6.18.
 - **Matching kernel:** The LKM must match the running kernel's KMI and
@@ -120,9 +128,10 @@ insmod /data/adb/modules/voidzmount/lkm/voidzmount.ko
 armv7 kernel module is produced: Android GKI has no 32-bit KMI. Running the
 driver on an armv7 kernel is **NOT VERIFIED**.
 
-Version-dependent kernel APIs are isolated in `kernel/src/vzm_compat.h` and
-`kernel/src/Makefile`; kernels older than 5.10 are rejected at compile time.
-The xattr ABI is selected by probing the actual `include/linux/xattr.h`.
+Version-dependent kernel APIs are isolated in the compatibility block of
+`kernel/src/voidzmount.h` and `kernel/src/Makefile`; kernels older than 5.10
+are rejected at compile time. The xattr ABI is selected by probing the actual
+`include/linux/xattr.h`.
 
 ### Build
 
@@ -142,8 +151,8 @@ The xattr ABI is selected by probing the actual `include/linux/xattr.h`.
 3. Edit `/data/adb/voidzmount/config/rules.conf`, then reboot.
 
 The installer selects a driver for the detected kernel and architecture, tries
-`ksud insmod`, `apd insmod`, then `lkmloader`, and restores the previous working
-driver if a new one fails. An existing configuration is never overwritten.
+`ksud insmod`, `apd insmod`, then `lkmloader`, and aborts if the selected driver
+cannot be loaded. An existing configuration is never overwritten.
 
 When upgrading from the older runtime-CLI build, move rules and UIDs previously
 set with `vzm` into `rules.conf`. The old `exclusions.list`,
@@ -195,11 +204,16 @@ specific device build, or vendor-kernel compatibility.
 - **Not hidden.** VoidZMount does not attempt to conceal its hooks.
 - **Partial proxying.** Only implemented VFS operations are proxied; unusual
   operations may fall back to native behavior or return an error.
+- **Cross-superblock backing.** Proxied reads, writes, and mmap use the backing
+  inode's page cache but the visible mount for VFS freeze accounting. On
+  Linux 5.10, avoid freezing the backing filesystem while rules are active.
 - **In-tree boot ordering.** An in-tree build initializes before `/data` is
   mounted and cannot read the default config path. Use the `config=` parameter
   with an early-mounted file, or use the LKM.
-- **Static configuration only.** No live reload, runtime API, or rule
-  auto-discovery.
+- **Static configuration plus boot-time injection.** Rules are read once when
+  the driver loads, and `metamount.sh` adds module rules once after
+  `post-fs-data`. There is no live reload after boot, no daemon, and no
+  background polling.
 
 ## License and attribution
 
@@ -210,14 +224,17 @@ VoidZMount is maintained by ditzz/karr.
 ### Acknowledgments
 
 Special thanks to the developers and contributors of
-[NoMount](https://github.com/maxsteeel/nomount). NoMount was consulted during
-research into mountless VFS approaches, and the VoidZMount kernel engine shares
-provenance with that work.
+[NoMount](https://github.com/maxsteeel/nomount). The VoidZMount kernel engine
+(`kernel/src/voidzmount.c` and `kernel/src/voidzmount.h`) is adapted from
+NoMount's GPL-2.0 `nomount.c`/`nomount.h`: the VFS core and the keyring payload
+protocol are reused so the boot helper can translate module trees into rules,
+while VoidZMount adds its own static configuration file and module lifecycle.
+The derived userspace helper (`userspace/src`) is also ported from NoMount. It
+is not a clean-room implementation.
 
-`kernel/src/voidzmount.c` and `kernel/src/voidzmount.h` are derived from
-NoMount's GPL-2.0 kernel sources and retain that attribution. They are not a
-clean-room implementation. The project-level LICENSE is GPL-3.0; the derived
-kernel files remain subject to their original GPL-2.0 terms.
+The derived kernel files retain NoMount's copyright and attribution and remain
+subject to GPL-2.0. The project-level LICENSE is GPL-3.0; see the SPDX headers
+in the kernel sources.
 
 VoidZMount maintains its own identity and direction; all third-party code
 remains subject to its own copyright notices and license terms.

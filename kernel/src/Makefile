@@ -7,6 +7,10 @@ VOIDZMOUNT_COMMIT_COUNT ?= 0
 VZM_XATTR_GET_FLAGS := $(shell awk '/int \(\*get\)/{f=1} f{printf "%s ",$$0} f&&/;/{exit}' $(srctree)/include/linux/xattr.h 2>/dev/null | grep -q 'int flags' && echo y)
 ccflags-$(VZM_XATTR_GET_FLAGS) += -DVZM_XATTR_GET_HAS_FLAGS
 
+# Deprecated (pre-5.8) xattr_handler->__get, kept for vendor backports.
+VZM_XATTR_HAS__GET := $(shell grep -qE '\(\*[[:space:]]*__get\)' $(srctree)/include/linux/xattr.h 2>/dev/null && echo y)
+ccflags-$(VZM_XATTR_HAS__GET) += -DNM_HAS_XATTR__GET
+
 ccflags-y += -std=gnu11 \
              -O2 \
              -DVOIDZMOUNT_COMMIT_COUNT=\"$(VOIDZMOUNT_COMMIT_COUNT)\" \

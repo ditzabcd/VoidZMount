@@ -4,4 +4,4 @@ name=VoidZMount
 version=v1.0.0
 versionCode=100
 author=ditzz/karr
-description=Lightweight kernel level VFS path redirection metamodule.
+description=Lightweight kernel-level VFS path redirection metamodule.

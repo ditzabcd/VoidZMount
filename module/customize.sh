@@ -2,25 +2,47 @@
 ui_print " "
 ui_print "======================================="
 ui_print "              VoidZMount               "
-ui_print "  Lightweight Kernel VFS Metamodule    "
+ui_print "  Kernel VFS Redirection Metamodule    "
 ui_print "======================================="
 ui_print " "
 
 ARCH_BIN="$ARCH"
 LOADER_BIN="$ARCH_BIN"
+[ "$ARCH_BIN" = "x64" ] && ARCH_BIN="x86_64"
 [ "$LOADER_BIN" = "arm64" ] && LOADER_BIN="aarch64"
-ui_print "- Architecture: $ARCH_BIN"
-if [ "$ARCH_BIN" != "arm64" ] && [ "$ARCH_BIN" != "arm" ]; then
-    abort "! Unsupported architecture: $ARCH_BIN (arm64 or armv7 required)"
+
+ui_print "- Device architecture: $ARCH_BIN"
+[ "$ARCH_BIN" = "arm" ] && ui_print "  [!] armv7: no matching LKM is currently built"
+
+if [ ! -f "$MODPATH/bin/nm-$ARCH_BIN" ]; then
+    abort "! Unsupported architecture: $ARCH"
 fi
-[ "$ARCH_BIN" = "arm" ] && ui_print "  [!] armv7 kernel: no matching LKM is currently built"
+mv -f "$MODPATH/bin/nm-$ARCH_BIN" "$MODPATH/bin/nm"
+set_perm "$MODPATH/bin/nm" 0 0 0755
+
+if [ -f "$MODPATH/bin/lkmloader-$LOADER_BIN" ]; then
+    mkdir -p "$MODPATH/lkm"
+    mv -f "$MODPATH/bin/lkmloader-$LOADER_BIN" "$MODPATH/lkm/lkmloader"
+    set_perm "$MODPATH/lkm/lkmloader" 0 0 0755
+fi
+rm -rf "$MODPATH"/bin/nm-* "$MODPATH"/bin/lkmloader-*
+
+VZM_DATA="/data/adb/voidzmount"
+VZM_CONFIG="$VZM_DATA/config/rules.conf"
+mkdir -p "$VZM_DATA/config"
+if [ ! -f "$VZM_CONFIG" ]; then
+    cp -f "$MODPATH/config/rules.conf" "$VZM_CONFIG"
+fi
+set_perm "$VZM_DATA/config" 0 0 0755
+set_perm "$VZM_CONFIG" 0 0 0644
+rm -f "$VZM_DATA/.booting"
 
 if [ "$KSU" = "true" ] || command -v ksud >/dev/null 2>&1 || [ -x /data/adb/ksu/bin/ksud ]; then
     ROOT_IMP=ksu
-    ui_print "- Root manager: KernelSU"
+    ui_print "- Root implementation: KernelSU"
 elif [ "$APATCH" = "true" ] || command -v apd >/dev/null 2>&1 || [ -x /data/adb/ap/bin/apd ]; then
     ROOT_IMP=ap
-    ui_print "- Root manager: APatch"
+    ui_print "- Root implementation: APatch"
 else
     abort "! Unsupported root environment"
 fi
@@ -38,55 +60,36 @@ elif [ -x /data/adb/ap/bin/apd ]; then
     APD=/data/adb/ap/bin/apd
 fi
 
-if [ -f "$MODPATH/bin/lkmloader-$LOADER_BIN" ]; then
-    mkdir -p "$MODPATH/lkm"
-    mv -f "$MODPATH/bin/lkmloader-$LOADER_BIN" "$MODPATH/lkm/lkmloader"
-    set_perm "$MODPATH/lkm/lkmloader" 0 0 0755
-fi
-rm -rf "$MODPATH/bin"
-
-VZM_DATA="/data/adb/voidzmount"
-VZM_CONFIG="$VZM_DATA/config/rules.conf"
-mkdir -p "$VZM_DATA/config"
-if [ ! -f "$VZM_CONFIG" ]; then
-    cp -f "$MODPATH/config/rules.conf" "$VZM_CONFIG"
-fi
-set_perm "$VZM_DATA/config" 0 0 0755
-set_perm "$VZM_CONFIG" 0 0 0644
-
-driver_present() {
-    [ -d /sys/module/voidzmount ]
-}
-
 try_load_ko() {
-    local ko="$1" out=""
+    local ko="$1" out root_cmd=""
 
-    if [ -n "$KSUD" ]; then
-        out=$("$KSUD" insmod "$ko" 2>&1)
-        case "$out" in *[Ff]"ile exists"*) return 0 ;; esac
-        driver_present && return 0
+    if [ -n "$KSUD" ] && "$KSUD" -h 2>&1 | grep -qE '(^|[[:space:]])insmod([[:space:]]|$)'; then
+        root_cmd="$KSUD"
+    elif [ -n "$APD" ] && "$APD" -h 2>&1 | grep -qE '(^|[[:space:]])insmod([[:space:]]|$)'; then
+        root_cmd="$APD"
     fi
 
-    if [ -n "$APD" ]; then
-        out=$("$APD" insmod "$ko" 2>&1)
+    if [ -n "$root_cmd" ]; then
+        out=$("$root_cmd" insmod "$ko" 2>&1)
+        "$MODPATH/bin/nm" version >/dev/null 2>&1 && return 0
         case "$out" in *[Ff]"ile exists"*) return 0 ;; esac
-        driver_present && return 0
+        ui_print "  [!] $root_cmd insmod failed: $(echo "$out" | head -n 1)"
+        rmmod voidzmount 2>/dev/null
     fi
 
     if [ -x "$MODPATH/lkm/lkmloader" ]; then
         out=$("$MODPATH/lkm/lkmloader" "$ko" 2>&1)
+        "$MODPATH/bin/nm" version >/dev/null 2>&1 && return 0
         case "$out" in *[Ff]"ile exists"*) return 0 ;; esac
-        driver_present && return 0
+        ui_print "  [!] lkmloader failed: $(echo "$out" | head -n 1)"
     fi
-
-    [ -n "$out" ] && ui_print "  [!] Driver load output: $out"
     return 1
 }
 
 load_ko_for_kernel() {
     local kver="$1" akver="$2"
     local exact="$MODPATH/lkm/voidzmount-${akver}-${kver}.ko"
-    local found=0 mod
+    local mod found=0
 
     if [ -n "$akver" ] && [ -f "$exact" ]; then
         found=1
@@ -97,7 +100,7 @@ load_ko_for_kernel() {
         fi
     fi
 
-    for mod in "$MODPATH"/lkm/voidzmount*-"${kver}.ko"; do
+    for mod in "$MODPATH"/lkm/voidzmount*-"${kver}".ko; do
         [ -f "$mod" ] || continue
         [ "$mod" = "$exact" ] && continue
         found=1
@@ -120,35 +123,79 @@ AKVER=$(printf '%s' "$KREL" | grep -oE 'android[0-9]+' | head -n 1)
 ui_print "- Kernel: $KVER (${AKVER:-custom})"
 ui_print "- Rules: $VZM_CONFIG"
 
-if driver_present; then
-    if grep -q '^voidzmount ' /proc/modules 2>/dev/null; then
-        ui_print "  [*] Active LKM detected; staging driver update..."
-        load_ko_for_kernel "$KVER" "$AKVER"
-        case $? in
-            0) ui_print "  [+] New driver staged for next reboot." ;;
-            2) ui_print "  [*] Keeping currently loaded LKM." ;;
-            *) [ -f "$OLD_MODPATH/lkm/voidzmount.ko" ] && mkdir -p "$MODPATH/lkm" &&
-               cp -f "$OLD_MODPATH/lkm/voidzmount.ko" "$MODPATH/lkm/voidzmount.ko" ;;
-        esac
-        rm -f "$MODPATH"/lkm/voidzmount-*.ko
-    else
-        ui_print "  [OK] Built-in kernel VFS driver detected."
-        rm -rf "$MODPATH/lkm"
+API_RESPONDS=false
+LKM_RUNNING=false
+BUILTIN=false
+
+if "$MODPATH/bin/nm" version >/dev/null 2>&1; then
+    API_RESPONDS=true
+fi
+
+if grep -q '^voidzmount ' /proc/modules 2>/dev/null; then
+    LKM_RUNNING=true
+elif [ "$API_RESPONDS" = true ]; then
+    BUILTIN=true
+fi
+
+if [ "$BUILTIN" = true ]; then
+    ui_print "  [OK] VoidZMount is built into the kernel."
+    rm -rf "$MODPATH/lkm"
+
+elif [ "$LKM_RUNNING" = true ]; then
+    ui_print "  [*] Active LKM detected; staging driver update..."
+    # A loaded module cannot be re-verified ("File exists"), so keep the
+    # running driver as a boot-time fallback.
+    if [ -f "$OLD_MODPATH/lkm/voidzmount.ko" ]; then
+        mkdir -p "$MODPATH/lkm"
+        cp -f "$OLD_MODPATH/lkm/voidzmount.ko" "$MODPATH/lkm/voidzmount-prev.ko"
     fi
+
+    load_ko_for_kernel "$KVER" "$AKVER"
+    KO_RC=$?
+    case $KO_RC in
+        0) ui_print "  [+] New driver staged for next reboot." ;;
+        *) ui_print "  [*] Keeping installed driver for next boot."
+           [ -f "$OLD_MODPATH/lkm/voidzmount.ko" ] &&
+               cp -f "$OLD_MODPATH/lkm/voidzmount.ko" "$MODPATH/lkm/voidzmount.ko" ;;
+    esac
+
+    rm -f "$MODPATH"/lkm/voidzmount-android*.ko
+    [ -f "$MODPATH/lkm/voidzmount.ko" ] ||
+        mv -f "$MODPATH/lkm/voidzmount-prev.ko" "$MODPATH/lkm/voidzmount.ko" 2>/dev/null
+    [ -f "$MODPATH/lkm/voidzmount.ko" ] || abort "! Kernel VFS driver missing or incompatible"
+    [ -f "$MODPATH/lkm/voidzmount-prev.ko" ] &&
+        ui_print "  [*] Previous driver kept as boot fallback."
+    if [ "$API_RESPONDS" != true ] && [ "$KO_RC" != 0 ]; then
+        abort "! Existing driver lacks the rule API and no new driver was staged"
+    fi
+
 else
-    ui_print "  [*] Built-in support absent; loading LKM..."
-    if load_ko_for_kernel "$KVER" "$AKVER"; then
-        :
-    elif [ -f "$OLD_MODPATH/lkm/voidzmount.ko" ]; then
-        ui_print "  [!] Restoring previous working LKM..."
+    ui_print "  [*] No responsive driver; loading LKM..."
+    load_ko_for_kernel "$KVER" "$AKVER"
+    KO_RC=$?
+
+    if [ "$KO_RC" != 0 ] && [ -f "$OLD_MODPATH/lkm/voidzmount.ko" ]; then
+        ui_print "  [!] New driver failed; restoring previous driver..."
         mkdir -p "$MODPATH/lkm"
         cp -f "$OLD_MODPATH/lkm/voidzmount.ko" "$MODPATH/lkm/voidzmount.ko"
-        try_load_ko "$MODPATH/lkm/voidzmount.ko" || abort "! Kernel VFS driver missing or incompatible"
-    else
+        try_load_ko "$MODPATH/lkm/voidzmount.ko" ||
+            abort "! Kernel VFS driver missing or incompatible"
+    elif [ "$KO_RC" != 0 ]; then
         abort "! Kernel VFS driver missing or incompatible"
     fi
-    rm -f "$MODPATH"/lkm/voidzmount-*.ko
+
+    rm -f "$MODPATH"/lkm/voidzmount-android*.ko
+fi
+
+if [ "$BUILTIN" != true ] && ! "$MODPATH/bin/nm" version >/dev/null 2>&1 &&
+        [ "$LKM_RUNNING" = true ]; then
+    ui_print "  [*] Driver API activates after reboot."
+fi
+
+mkdir -p "/data/adb/$ROOT_IMP/bin"
+if ln -sf "/data/adb/modules/voidzmount/bin/nm" "/data/adb/$ROOT_IMP/bin/nm"; then
+    ui_print "- Rule helper linked."
 fi
 
 ui_print "- VoidZMount installation complete."
-ui_print "- Edit $VZM_CONFIG and reload the driver to apply changes."
+ui_print "- Edit $VZM_CONFIG, then reboot to apply changes."
