@@ -79,15 +79,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/build_notes.py
 
-      - name: Include source and licenses
+      - name: Include licenses and source link
         run: |
           set -euo pipefail
           mkdir -p module/licenses
           cp LICENSE module/licenses/GPL-3.0.txt
           cp kernel/LICENSE module/licenses/GPL-2.0.txt
           cp userspace/README.md module/licenses/NoMount-userspace.md
-          git archive --format=tar HEAD | gzip -9 > module/SOURCE.tar.gz
-          git -C lkmloader_src archive --format=tar HEAD | gzip -9 > module/licenses/lkmloader-source.tar.gz
+          LKM_SHA=$(git -C lkmloader_src rev-parse HEAD)
+          {
+            echo "VoidZMount source for this build:"
+            echo "https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}"
+            echo
+            echo "External lkmloader source:"
+            echo "https://github.com/maxsteeel/lkmloader/tree/${LKM_SHA}"
+          } > module/SOURCE.txt
 
       - name: Set version metadata
         run: |
@@ -146,7 +152,7 @@ jobs:
         run: |
           set -euo pipefail
           MODULE_DIR="$RUNNER_TEMP/voidzmount-module-${{ github.run_id }}-${{ github.run_attempt }}"
-          for f in module.prop customize.sh post-fs-data.sh metamount.sh metainstall.sh boot-completed.sh common.sh uninstall.sh config/rules.conf bin/vzm-helper-arm64 bin/lkmloader-aarch64 CHANGELOG.md CHANGELOG.json SOURCE.tar.gz NOTICE licenses/GPL-2.0.txt licenses/GPL-3.0.txt licenses/lkmloader-source.tar.gz; do
+          for f in module.prop customize.sh post-fs-data.sh metamount.sh metainstall.sh boot-completed.sh common.sh uninstall.sh config/rules.conf bin/vzm-helper-arm64 bin/lkmloader-aarch64 CHANGELOG.md CHANGELOG.json SOURCE.txt NOTICE licenses/GPL-2.0.txt licenses/GPL-3.0.txt; do
             if [ ! -f "$MODULE_DIR/$f" ]; then
               echo "ERROR: missing $f" >&2
               exit 1

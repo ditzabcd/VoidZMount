@@ -12,5 +12,6 @@ are retained in `src/helper.c` and `src/helper.h`.
 CLI, PATH symlink, daemon or polling loop. The kernel ABI and VFS core are
 unchanged; user rules still come from `rules.conf`.
 
-CI includes both GPL license texts and a source archive in the module package.
+CI ships both GPL license texts and notices with the module; complete source
+stays on GitHub, and SOURCE.txt records the exact commit used for the build.
 The kernel retains GPL-2.0; this userspace derivative remains GPL-3.0.

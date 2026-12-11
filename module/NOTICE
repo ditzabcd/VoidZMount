@@ -12,10 +12,10 @@ Modified by ditzz/karr, December 2026: keep boot injection, probe and lock;
 remove public CLI, rule/UID controls, listing and unloading.
 License text: licenses/GPL-3.0.txt.
 
-Complete VoidZMount source and build scripts for this build: SOURCE.tar.gz.
+Complete VoidZMount source and build scripts for this build stay on GitHub;
+SOURCE.txt records the exact commit. No source archive is shipped in the ZIP.
 Build commit and automatic changes: CHANGELOG.md / CHANGELOG.json.
-The external lkmloader source, license and build files used by this build
-are in licenses/lkmloader-source.tar.gz:
+External lkmloader source (exact commit in SOURCE.txt):
 https://github.com/maxsteeel/lkmloader.
 
 Other third-party code remains subject to its own notices and license terms.

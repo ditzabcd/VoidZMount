@@ -244,9 +244,10 @@ The derived kernel files retain NoMount's copyright and attribution and remain
 subject to GPL-2.0. The project-level LICENSE is GPL-3.0; see the SPDX headers
 in the kernel sources.
 
-CI packages both license texts, notices and the build's source archive with the
-binary module. Removing public commands does not remove GPL obligations or
-NoMount attribution.
+CI packages both license texts and notices with the binary module. Complete
+source stays on GitHub, and `SOURCE.txt` records the exact commit used for the
+build. Removing public commands does not remove GPL obligations or NoMount
+attribution.
 
 VoidZMount maintains its own identity and direction; all third-party code
 remains subject to its own copyright notices and license terms.
