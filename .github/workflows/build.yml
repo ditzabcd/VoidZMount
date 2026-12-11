@@ -31,7 +31,6 @@ jobs:
     outputs:
       artifact-name: ${{ steps.pack.outputs.artifact-name }}
       release-tag: ${{ steps.release.outputs.tag }}
-      is-bump: ${{ steps.release.outputs.is-bump }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
@@ -120,18 +119,15 @@ jobs:
           SHORT_HASH=$(git rev-parse --short HEAD)
           COMMIT_COUNT=$(git rev-list --count HEAD)
           TAG=""
-          IS_BUMP=false
           if [ "${{ github.ref }}" = "refs/heads/master" ] && [ "${{ github.event_name }}" = "push" ]; then
             MSG=$(git log -1 --format=%s | tr -d '\r')
             if [[ "$MSG" =~ ^voidzmount:\ bump\ the\ version\ from\ v[0-9.]+\ to\ (v[0-9.]+)$ ]]; then
               TAG="${BASH_REMATCH[1]}"
-              IS_BUMP=true
             else
               TAG="build-${COMMIT_COUNT}-${SHORT_HASH}"
             fi
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "is-bump=$IS_BUMP" >> "$GITHUB_OUTPUT"
 
       - name: Pack prepared module
         id: pack
@@ -247,8 +243,8 @@ jobs:
           body_path: ${{ runner.temp }}/release-notes.md
           files: ${{ steps.archive.outputs.zip-path }}
           draft: false
-          prerelease: ${{ needs.prepare-module.outputs.is-bump != 'true' }}
-          make_latest: ${{ needs.prepare-module.outputs.is-bump == 'true' }}
+          prerelease: false
+          make_latest: true
 
       - name: Upload artifact
         id: upload

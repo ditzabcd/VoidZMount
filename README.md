@@ -144,13 +144,13 @@ are rejected at compile time. The xattr ABI is selected by probing the actual
 - In-tree: run `kernel/setup.sh --local <repo>/kernel/src` from a kernel tree
   and enable `CONFIG_VOIDZMOUNT`.
 
-Successful `master` builds publish a public GitHub Release. Telegram sends the
-release download link and the commit changelog since the previous successful
-build on the same branch. Version-bump commits become stable releases; other
-master builds are published as `build-<count>-<hash>` prereleases. Development
-and manual builds stay workflow artifacts, whose downloads require a GitHub
-login and expire with artifact retention. The generated changelog is included
-in the ZIP and in the release notes.
+Successful `master` builds publish a public GitHub Release and mark it as the
+latest release. Telegram sends the release download link and the commit
+changelog since the previous successful build on the same branch. Version-bump
+commits use the `vX.Y.Z` tag; other master builds use `build-<count>-<hash>`.
+Development and manual builds stay workflow artifacts, whose downloads require
+a GitHub login and expire with artifact retention. The generated changelog is
+included in the ZIP and in the release notes.
 
 ---
 
