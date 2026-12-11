@@ -24,6 +24,14 @@
 
 #define NOMOUNT_MAGIC_SIG 0x4E4F4D4F554E54ULL
 #define noinline __attribute__((noinline))
+/* Zig compiles the helper with -ffreestanding, where clang's limits.h omits
+ * these POSIX limits. NoMount's original nm.h carried the same fallbacks. */
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+#ifndef NAME_MAX
+#define NAME_MAX 255
+#endif
 enum { NM_FLAG_WHITEOUT = 4, NM_FLAG_OPAQUE = 8 };
 /* Preserve the existing kernel ABI command numbers. */
 enum { NM_CMD_GET_VERSION = 1, NM_CMD_ADD_RULE = 2 };
