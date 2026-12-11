@@ -1,0 +1,21 @@
+VoidZMount, maintained by ditzz/karr
+https://github.com/ditzabcd/VoidZMount
+
+Kernel VFS engine: adapted from NoMount, Copyright (C) maxsteeel.
+Original: https://github.com/maxsteeel/nomount (kernel/src/nomount.c, nomount.h).
+The derived kernel sources remain under GNU GPL version 2.
+License text: licenses/GPL-2.0.txt.
+
+Internal boot helper: derived from NoMount userspace/src/nm.c and nm.h,
+Copyright (C) maxsteeel, under GNU GPL version 3.
+Modified by ditzz/karr, December 2026: keep boot injection, probe and lock;
+remove public CLI, rule/UID controls, listing and unloading.
+License text: licenses/GPL-3.0.txt.
+
+Complete VoidZMount source and build scripts for this build: SOURCE.tar.gz.
+Build commit and automatic changes: CHANGELOG.md / CHANGELOG.json.
+The external lkmloader source, license and build files used by this build
+are in licenses/lkmloader-source.tar.gz:
+https://github.com/maxsteeel/lkmloader.
+
+Other third-party code remains subject to its own notices and license terms.

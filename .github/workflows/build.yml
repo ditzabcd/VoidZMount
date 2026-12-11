@@ -12,6 +12,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  actions: read
+
 env:
   TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
   TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -58,17 +62,32 @@ jobs:
           ./sstrip -z lkmloader_src/lkmloader-*
           mv lkmloader_src/lkmloader-* module/bin/
 
-      - name: Compile userspace rule helper
+      - name: Compile internal boot helper
         run: |
           set -euo pipefail
           cd userspace/src
           # Zig 0.13's LLD cannot link tiny-model R_AARCH64_GOT_LD_PREL19 (309).
           zig cc -target aarch64-linux -Oz -Xclang -Oz -mcmodel=small -static -ffreestanding -flto -fno-ident -fno-unwind-tables \
-            -fno-asynchronous-unwind-tables -Wl,--gc-sections,-z,norelro -mllvm -enable-machine-outliner=always nm.c -o ../../module/bin/nm-arm64
+            -fno-asynchronous-unwind-tables -Wl,--gc-sections,-z,norelro -mllvm -enable-machine-outliner=always helper.c -o ../../module/bin/vzm-helper-arm64
           zig cc -target arm-linux-musleabi -Oz -Xclang -Oz -static -ffreestanding -flto -ffunction-sections -fdata-sections \
-            -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -Wl,--gc-sections,-z,norelro nm.c -o ../../module/bin/nm-arm
-          "$GITHUB_WORKSPACE/sstrip" -z ../../module/bin/nm-*
-          file ../../module/bin/nm-*
+            -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -Wl,--gc-sections,-z,norelro helper.c -o ../../module/bin/vzm-helper-arm
+          "$GITHUB_WORKSPACE/sstrip" -z ../../module/bin/vzm-helper-*
+          file ../../module/bin/vzm-helper-*
+
+      - name: Generate build changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/build_notes.py
+
+      - name: Include source and licenses
+        run: |
+          set -euo pipefail
+          mkdir -p module/licenses
+          cp LICENSE module/licenses/GPL-3.0.txt
+          cp kernel/LICENSE module/licenses/GPL-2.0.txt
+          cp userspace/README.md module/licenses/NoMount-userspace.md
+          git archive --format=tar HEAD | gzip -9 > module/SOURCE.tar.gz
+          git -C lkmloader_src archive --format=tar HEAD | gzip -9 > module/licenses/lkmloader-source.tar.gz
 
       - name: Set version metadata
         run: |
@@ -101,6 +120,8 @@ jobs:
   package:
     needs: [build-lkm, prepare-module]
     runs-on: ubuntu-latest
+    outputs:
+      artifact-url: ${{ steps.upload.outputs.artifact-url }}
     steps:
       - name: Download prepared module
         uses: actions/download-artifact@v8
@@ -125,7 +146,7 @@ jobs:
         run: |
           set -euo pipefail
           MODULE_DIR="$RUNNER_TEMP/voidzmount-module-${{ github.run_id }}-${{ github.run_attempt }}"
-          for f in module.prop customize.sh post-fs-data.sh metamount.sh metainstall.sh boot-completed.sh common.sh uninstall.sh config/rules.conf bin/nm-arm64 bin/lkmloader-aarch64; do
+          for f in module.prop customize.sh post-fs-data.sh metamount.sh metainstall.sh boot-completed.sh common.sh uninstall.sh config/rules.conf bin/vzm-helper-arm64 bin/lkmloader-aarch64 CHANGELOG.md CHANGELOG.json SOURCE.tar.gz NOTICE licenses/GPL-2.0.txt licenses/GPL-3.0.txt licenses/lkmloader-source.tar.gz; do
             if [ ! -f "$MODULE_DIR/$f" ]; then
               echo "ERROR: missing $f" >&2
               exit 1
@@ -139,7 +160,7 @@ jobs:
             echo "ERROR: module.prop is not a metamodule" >&2
             exit 1
           }
-          file "$MODULE_DIR/bin/nm-arm64" | grep -q 'aarch64' || {
+          file "$MODULE_DIR/bin/vzm-helper-arm64" | grep -q 'aarch64' || {
             echo "ERROR: rule helper is not arm64" >&2
             exit 1
           }
@@ -159,6 +180,7 @@ jobs:
           echo "Package OK: $KO_COUNT arm64 LKM(s), module.prop at ZIP root"
 
       - name: Upload artifact
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: ${{ needs.prepare-module.outputs.artifact-name }}
@@ -169,35 +191,27 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout notification script
+        uses: actions/checkout@v7
+
+      - name: Download build notes
+        if: needs.prepare-module.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: module-base
+          path: ${{ runner.temp }}
+
+      - name: Extract build notes
+        if: needs.prepare-module.result == 'success'
+        run: tar -xf "$RUNNER_TEMP/module-base.tar" -C "$RUNNER_TEMP" ./CHANGELOG.json
+
       - name: Send Telegram status
+        if: always()
         env:
           STATUS: ${{ needs.build-lkm.result == 'success' && needs.prepare-module.result == 'success' && needs.package.result == 'success' && 'SUCCESS' || 'FAILED' }}
           BRANCH: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
           ARTIFACT: ${{ needs.prepare-module.outputs.artifact-name }}
-        run: |
-          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
-            exit 0
-          fi
-          python3 - <<'PY'
-          import os, urllib.parse, urllib.request
-
-          text = "VoidZMount CI\n\n"
-          text += f"Status: {os.environ['STATUS']}\n"
-          text += f"Branch: {os.environ['BRANCH']}\n"
-          text += f"Commit: {os.environ['SHA'][:7]}\n"
-          artifact = os.environ.get("ARTIFACT", "")
-          if artifact:
-              text += f"Artifact: {artifact}\n"
-
-          data = urllib.parse.urlencode({
-              "chat_id": os.environ["TELEGRAM_CHAT_ID"],
-              "text": text,
-              "disable_web_page_preview": "true",
-          }).encode()
-          url = f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage"
-          try:
-              urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=10).read()
-          except Exception:
-              pass
-          PY
+          ARTIFACT_URL: ${{ needs.package.outputs.artifact-url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 .github/scripts/notify.py

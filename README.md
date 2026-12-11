@@ -22,8 +22,9 @@ installed modules.
    rules from `/data/adb/voidzmount/config/rules.conf`.
 2. **Metamodule injection.** `metamount.sh` runs after `post-fs-data`. It scans
    `/data/adb/modules`, skips disabled/removed/`skip_mount` modules, and asks
-   `bin/nm` to translate each module tree into VFS redirect rules (including
-   `.replace`/`.remove` and symlink semantics). No filesystem is mounted.
+   the private `bin/vzm-helper` to translate each module tree into VFS redirect
+   rules (including `.replace`/`.remove` and symlink semantics). No filesystem
+   is mounted.
 3. **VFS hooking.** For each filesystem that backs a rule, VoidZMount replaces
    the relevant superblock, inode, file, dentry, and xattr operations with
    proxying implementations.
@@ -138,9 +139,16 @@ are rejected at compile time. The xattr ABI is selected by probing the actual
 - `build-lkm.yml` builds `voidzmount.ko` for the eight Android GKI KMIs on
   `arm64`.
 - `build.yml` packages the module scripts, default configuration, and the
-  `lkmloader` helpers (`aarch64`, `arm`).
+  `lkmloader` and private `vzm-helper` binaries (`arm64`, `arm`). Public CLI
+  commands and PATH symlinks are not installed.
 - In-tree: run `kernel/setup.sh --local <repo>/kernel/src` from a kernel tree
   and enable `CONFIG_VOIDZMOUNT`.
+
+Successful builds send Telegram the GitHub artifact download link and commit
+changelog since the previous successful build on the same branch. GitHub
+artifact downloads require a GitHub login and expire with artifact retention.
+The complete generated changelog is included in the ZIP. Version releases use
+GitHub's automatic release notes; no manual `CHANGELOG.md` is required.
 
 ---
 
@@ -161,8 +169,8 @@ set with `vzm` into `rules.conf`. The old `exclusions.list`,
 ### Uninstall
 
 Remove the module from KernelSU Manager or APatch Manager. `uninstall.sh` then
-deletes `/data/adb/voidzmount` and the legacy `vzm` helper paths. The module does
-not persist anything else outside its own directory.
+deletes `/data/adb/voidzmount` and any legacy `nm` symlinks owned by VoidZMount.
+The module does not persist anything else outside its own directory.
 
 ---
 
@@ -235,6 +243,10 @@ is not a clean-room implementation.
 The derived kernel files retain NoMount's copyright and attribution and remain
 subject to GPL-2.0. The project-level LICENSE is GPL-3.0; see the SPDX headers
 in the kernel sources.
+
+CI packages both license texts, notices and the build's source archive with the
+binary module. Removing public commands does not remove GPL obligations or
+NoMount attribution.
 
 VoidZMount maintains its own identity and direction; all third-party code
 remains subject to its own copyright notices and license terms.

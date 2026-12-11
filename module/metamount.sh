@@ -39,7 +39,7 @@ for mod_path in "$MODULES_DIR"/*; do
     fi
 
     klog "injecting module $mod_name"
-    "$LOADER" module load "$mod_path" || status=1
+    "$LOADER" --inject "$mod_path" || status=1
 done
 
 if [ "$status" -eq 0 ]; then

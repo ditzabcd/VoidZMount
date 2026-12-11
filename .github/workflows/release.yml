@@ -35,17 +35,15 @@ jobs:
             echo "is_bump=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Stop if not a bump
-        if: steps.detect.outputs.is_bump != 'true'
-        run: exit 0
-
       - name: Compute commit count
+        if: steps.detect.outputs.is_bump == 'true'
         id: count
         run: |
           COUNT=$(git rev-list --count HEAD)
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
 
       - name: Download module artifact
+        if: steps.detect.outputs.is_bump == 'true'
         uses: actions/download-artifact@v8
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -54,6 +52,7 @@ jobs:
           path: ${{ runner.temp }}/module-artifact
 
       - name: Repack as release ZIP
+        if: steps.detect.outputs.is_bump == 'true'
         id: zip
         run: |
           ART_DIR="${{ runner.temp }}/module-artifact"
@@ -87,12 +86,6 @@ jobs:
           COUNT="${{ steps.count.outputs.count }}"
           ZIP_NAME="VoidZMount-${TAG}-release-${COUNT}.zip"
 
-          if [ -f CHANGELOG.md ]; then
-            cp CHANGELOG.md "${{ runner.temp }}/RELEASE_NOTES.md"
-          else
-            git log -1 --pretty=%B > "${{ runner.temp }}/RELEASE_NOTES.md"
-          fi
-
           cd "$SRC"
           zip -qr9 "${{ runner.temp }}/$ZIP_NAME" .
 
@@ -108,14 +101,14 @@ jobs:
           ls -lh "${{ runner.temp }}/$ZIP_NAME"
 
       - name: Create GitHub release
+        if: steps.detect.outputs.is_bump == 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.zip.outputs.tag }}
           name: VoidZMount ${{ steps.zip.outputs.tag }}
-          body_path: ${{ runner.temp }}/RELEASE_NOTES.md
           files: ${{ steps.zip.outputs.zip_path }}
           draft: false
           prerelease: false
-          generate_release_notes: false
+          generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

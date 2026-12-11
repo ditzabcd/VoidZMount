@@ -3,7 +3,7 @@
 
 VZM_DATA="/data/adb/voidzmount"
 VZM_CONFIG="$VZM_DATA/config/rules.conf"
-LOADER="$MODDIR/bin/nm"
+LOADER="$MODDIR/bin/vzm-helper"
 BOOT_SEMAPHORE="$VZM_DATA/.booting"
 PROP_FILE="$MODDIR/module.prop"
 BASE_DESC="Lightweight kernel-level VFS path redirection metamodule."
@@ -50,7 +50,7 @@ load_ko() {
 
     if [ -n "$root_cmd" ]; then
         out=$("$root_cmd" insmod "$ko" 2>&1)
-        "$LOADER" version >/dev/null 2>&1 && return 0
+        "$LOADER" --probe >/dev/null 2>&1 && return 0
         case "$out" in *[Ff]"ile exists"*) klogwarn "$root_cmd: module already loaded";; esac
         klogwarn "$root_cmd insmod failed: $(echo "$out" | head -n 2 | tr '\n' ' ')"
         rmmod voidzmount 2>/dev/null
@@ -58,7 +58,7 @@ load_ko() {
 
     if [ -x "$MODDIR/lkm/lkmloader" ]; then
         out=$("$MODDIR/lkm/lkmloader" "$ko" 2>&1)
-        "$LOADER" version >/dev/null 2>&1 && return 0
+        "$LOADER" --probe >/dev/null 2>&1 && return 0
         klogerr "lkmloader failed: $(echo "$out" | head -n 2 | tr '\n' ' ')"
     fi
     return 1
@@ -132,7 +132,7 @@ ensure_lkm_loaded() {
         return 1
     fi
 
-    if "$LOADER" version >/dev/null 2>&1; then
+    if "$LOADER" --probe >/dev/null 2>&1; then
         _lock_release
         return 0
     fi

@@ -14,18 +14,18 @@ LOADER_BIN="$ARCH_BIN"
 ui_print "- Device architecture: $ARCH_BIN"
 [ "$ARCH_BIN" = "arm" ] && ui_print "  [!] armv7: no matching LKM is currently built"
 
-if [ ! -f "$MODPATH/bin/nm-$ARCH_BIN" ]; then
+if [ ! -f "$MODPATH/bin/vzm-helper-$ARCH_BIN" ]; then
     abort "! Unsupported architecture: $ARCH"
 fi
-mv -f "$MODPATH/bin/nm-$ARCH_BIN" "$MODPATH/bin/nm"
-set_perm "$MODPATH/bin/nm" 0 0 0755
+mv -f "$MODPATH/bin/vzm-helper-$ARCH_BIN" "$MODPATH/bin/vzm-helper"
+set_perm "$MODPATH/bin/vzm-helper" 0 0 0755
 
 if [ -f "$MODPATH/bin/lkmloader-$LOADER_BIN" ]; then
     mkdir -p "$MODPATH/lkm"
     mv -f "$MODPATH/bin/lkmloader-$LOADER_BIN" "$MODPATH/lkm/lkmloader"
     set_perm "$MODPATH/lkm/lkmloader" 0 0 0755
 fi
-rm -rf "$MODPATH"/bin/nm-* "$MODPATH"/bin/lkmloader-*
+rm -f "$MODPATH"/bin/vzm-helper-* "$MODPATH"/bin/lkmloader-*
 
 VZM_DATA="/data/adb/voidzmount"
 VZM_CONFIG="$VZM_DATA/config/rules.conf"
@@ -71,7 +71,7 @@ try_load_ko() {
 
     if [ -n "$root_cmd" ]; then
         out=$("$root_cmd" insmod "$ko" 2>&1)
-        "$MODPATH/bin/nm" version >/dev/null 2>&1 && return 0
+        "$MODPATH/bin/vzm-helper" --probe >/dev/null 2>&1 && return 0
         case "$out" in *[Ff]"ile exists"*) return 0 ;; esac
         ui_print "  [!] $root_cmd insmod failed: $(echo "$out" | head -n 1)"
         rmmod voidzmount 2>/dev/null
@@ -79,7 +79,7 @@ try_load_ko() {
 
     if [ -x "$MODPATH/lkm/lkmloader" ]; then
         out=$("$MODPATH/lkm/lkmloader" "$ko" 2>&1)
-        "$MODPATH/bin/nm" version >/dev/null 2>&1 && return 0
+        "$MODPATH/bin/vzm-helper" --probe >/dev/null 2>&1 && return 0
         case "$out" in *[Ff]"ile exists"*) return 0 ;; esac
         ui_print "  [!] lkmloader failed: $(echo "$out" | head -n 1)"
     fi
@@ -127,7 +127,7 @@ API_RESPONDS=false
 LKM_RUNNING=false
 BUILTIN=false
 
-if "$MODPATH/bin/nm" version >/dev/null 2>&1; then
+if "$MODPATH/bin/vzm-helper" --probe >/dev/null 2>&1; then
     API_RESPONDS=true
 fi
 
@@ -187,15 +187,17 @@ else
     rm -f "$MODPATH"/lkm/voidzmount-android*.ko
 fi
 
-if [ "$BUILTIN" != true ] && ! "$MODPATH/bin/nm" version >/dev/null 2>&1 &&
+if [ "$BUILTIN" != true ] && ! "$MODPATH/bin/vzm-helper" --probe >/dev/null 2>&1 &&
         [ "$LKM_RUNNING" = true ]; then
     ui_print "  [*] Driver API activates after reboot."
 fi
 
-mkdir -p "/data/adb/$ROOT_IMP/bin"
-if ln -sf "/data/adb/modules/voidzmount/bin/nm" "/data/adb/$ROOT_IMP/bin/nm"; then
-    ui_print "- Rule helper linked."
-fi
+# Remove only legacy CLI links owned by VoidZMount during upgrades.
+for cli_link in /data/adb/ksu/bin/nm /data/adb/ap/bin/nm; do
+    if [ -L "$cli_link" ] && [ "$(readlink "$cli_link")" = "/data/adb/modules/voidzmount/bin/nm" ]; then
+        rm -f "$cli_link"
+    fi
+done
 
 ui_print "- VoidZMount installation complete."
 ui_print "- Edit $VZM_CONFIG, then reboot to apply changes."
